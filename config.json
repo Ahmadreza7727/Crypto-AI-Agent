@@ -40,7 +40,9 @@
     "ema_rsi_macd": {
       "enabled": true,
       "long_rsi_min": 52,
-      "short_rsi_max": 48
+      "short_rsi_max": 48,
+      "long_rsi_max": 68,
+      "short_rsi_min": 32
     },
     "breakout_volume": {
       "enabled": true,
@@ -85,5 +87,10 @@
     "fee_rate_pct": 0.06,
     "slippage_pct": 0.02,
     "max_holding_hours": 24
+  },
+  "entry_filters": {
+    "require_4h_alignment": true,
+    "require_vwap_alignment": true,
+    "require_candle_confirmation": true
   }
 }
