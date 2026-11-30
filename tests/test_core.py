@@ -277,5 +277,16 @@ class CoreTests(unittest.TestCase):
         self.assertTrue(cfg["entry_filters"]["require_candle_confirmation"])
         self.assertTrue(cfg["entry_filters"]["block_if_4h_opposed"])
 
+    def test_regime_aware_vote_requirement_never_exceeds_active_strategies(self):
+        profiles = dict(main.strategy_profiles(main.load_config()))
+        cfg = profiles["regime_aware"]
+        self.assertEqual(main.required_strategy_votes(cfg, 2), 2)
+        self.assertEqual(main.required_strategy_votes(cfg, 1), 1)
+        self.assertEqual(main.required_strategy_votes(cfg, 0), 1)
+
+    def test_non_regime_profiles_keep_configured_vote_requirement(self):
+        cfg = {"profile": {"id": "strict"}, "scanner": {"min_strategy_votes": 2}}
+        self.assertEqual(main.required_strategy_votes(cfg, 1), 2)
+
 if __name__ == "__main__":
     unittest.main()
