@@ -911,6 +911,10 @@ def run_backtest(cfg, symbols=None, markets=None, days=None):
     limit4h = days * 6 + 60
     reports = []
     errors = []
+    alert_cfg = cfg.get("telegram", {})
+    alert_profile = str(alert_cfg.get("alert_profile", "regime_aware"))
+    minimum_quality = str(alert_cfg.get("minimum_signal_quality", "MEDIUM"))
+    portfolio_candidates = []
 
     for market in markets:
         if market not in ("SPOT", "FUTURES"):
@@ -949,10 +953,6 @@ def run_backtest(cfg, symbols=None, markets=None, days=None):
                 if split <= 60 or len(df15) - split < 60:
                     raise ValueError("Not enough candles for a 70/30 chronological split")
 
-                alert_cfg = cfg.get("telegram", {})
-                alert_profile = str(alert_cfg.get("alert_profile", "regime_aware"))
-                minimum_quality = str(alert_cfg.get("minimum_signal_quality", "MEDIUM"))
-                portfolio_candidates = []
                 for profile_name, profile_cfg in agent.strategy_profiles(cfg):
                     in_sample_trades = simulate_period(
                         market, df15, df1h, df4h, profile_cfg, 60, split,
