@@ -607,7 +607,7 @@ def apply_multi_timeframe_filter(results, cfg):
     """Apply 1h/15m alignment plus optional 4h, VWAP and candle-quality vetoes."""
     by_key = {}
     for result in results:
-        by_key.setdefault((result["market"], result["symbol"]), {})[
+        by_key.setdefault((result.get("profile", "default"), result["market"], result["symbol"]), {})[
             result["timeframe"]
         ] = result
 
@@ -727,6 +727,7 @@ def export_csv(results, report_dir, timestamp):
         report_dir, timestamp.strftime("weex_v5_signals_%Y%m%d_%H%M%S.csv")
     )
     columns = [
+        "profile", "profile_label_fa", "signal_quality", "signal_quality_score",
         "exchange", "market", "symbol", "timeframe", "candle_time",
         "price", "direction", "signal", "rsi", "atr", "entry",
         "stop_loss", "take_profit", "risk_amount_usdt",
@@ -769,7 +770,7 @@ def send_telegram_alerts(results):
         plan = item["trade_plan"]
         message = (
             f"WEEX {item['market']} {item['symbol']} {item['timeframe']} "
-            f"{item['signal']}\nEntry: {plan['entry']}\n"
+            f"{item['signal']} | {item.get('profile_label_fa', item.get('profile'))} | اعتبار: {item.get('signal_quality', 'نامشخص')}\nEntry: {plan['entry']}\n"
             f"Stop: {plan['stop_loss']}\nTarget: {plan['take_profit']}\n"
             f"Risk: {plan['risk_amount_usdt']} USDT\n"
             "Analysis only — place orders manually."
@@ -920,17 +921,23 @@ def main():
     ]
     buy_count = sum(item.get("signal") == "BUY" for item in entry_results)
     short_count = sum(item.get("signal") == "SHORT" for item in entry_results)
-    wait_count = sum(
-        item.get("signal") in ("WAIT", "EXIT_BIAS")
-        for item in entry_results
-    )
+    wait_count = sum(item.get("signal") in ("WAIT", "EXIT_BIAS") for item in entry_results)
+    profile_summary = {
+        name: {
+            "buy": sum(x.get("profile") == name and x.get("signal") == "BUY" for x in entry_results),
+            "short": sum(x.get("profile") == name and x.get("signal") == "SHORT" for x in entry_results),
+        }
+        for name in ("strict", "balanced", "opportunity")
+    }
     context_count = sum(
         item.get("timeframe") in ("1h", "4h")
         for item in results
     )
 
     report = {
-        "version": "5.0",
+        "version": "6.1",
+        "signal_profiles": ["strict", "balanced", "opportunity"],
+        "signal_quality_is_probability": False,
         "exchange": "WEEX",
         "generated_at": timestamp.isoformat(),
         "universe_mode": cfg["universe"].get("mode", "top_cmc"),
@@ -947,6 +954,7 @@ def main():
             "buy_entries": buy_count,
             "short_entries": short_count,
             "wait_or_exit_bias": wait_count,
+            "by_profile": profile_summary,
             "context_only_analyses": context_count
         },
         "news_headlines": news_items,
