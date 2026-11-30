@@ -165,6 +165,22 @@ class BacktestCoreTests(unittest.TestCase):
         )
         self.assertAlmostEqual(risk, 5 + 0.19 + 0.195)
 
+    def test_profile_aggregate_sorts_and_labels_non_portfolio_scope(self):
+        def trade(exit_time, pnl, r):
+            return {"exit_time": exit_time, "net_pnl_usdt": pnl,
+                "estimated_fees_usdt": 0.1, "funding_fee_usdt": 0.0,
+                "r_multiple": r, "holding_hours": 1}
+        reports = [
+            {"profile": "balanced", "out_of_sample_trades": [
+                trade("2026-01-02T00:00:00+00:00", -1, -1)]},
+            {"profile": "balanced", "out_of_sample_trades": [
+                trade("2026-01-01T00:00:00+00:00", 2, 2)]}
+        ]
+        aggregate = backtest.aggregate_profile_results(reports)[0]
+        self.assertEqual(aggregate["trades"], 2)
+        self.assertAlmostEqual(aggregate["net_pnl_usdt"], 1)
+        self.assertIn("not combined portfolio", aggregate["scope"])
+
 
 if __name__ == "__main__":
     unittest.main()
