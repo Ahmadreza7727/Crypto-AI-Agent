@@ -56,9 +56,9 @@ Run the optional research backtest with:
 python backtest.py --days 30 --symbols BTC ETH BNB SOL XRP --markets SPOT FUTURES
 ```
 
-It evaluates closed 15m signals only when aligned with the latest fully closed 1h and 4h context, rolling VWAP and candle confirmation at the 15m signal close. It enters at the next 15m open, caps holding time at 24 hours, estimates per-side fees and slippage, and reports a chronological 70/30 in-sample/out-of-sample split. If stop and target are both touched in one candle, the stop is assumed first.
+It evaluates closed 15m signals only when aligned with the latest fully closed 1h and 1h direction with an optional 4h opposing-direction veto, rolling VWAP and candle confirmation at the 15m signal close. It enters at the next 15m open, caps holding time at 24 hours, estimates per-side fees and slippage, and reports a chronological 70/30 in-sample/out-of-sample split. If stop and target are both touched in one candle, the stop is assumed first.
 
-The backtest is deliberately labelled as a research estimate: funding is not included, fees/slippage are configurable assumptions, and each symbol is tested in isolation rather than as one correlated portfolio. The scanner's optional `entry_filters` can require 4h alignment, price on the correct side of rolling VWAP, and a confirming candle; the default config enables all three. A positive historical result is not proof of future profitability.
+The backtest is deliberately labelled as a research estimate: funding is not included, fees/slippage are configurable assumptions, and each symbol is tested in isolation rather than as one correlated portfolio. The scanner's optional `entry_filters` can block entries when 4h clearly opposes them, price on the correct side of rolling VWAP, and a confirming candle; the default config enables all three. A positive historical result is not proof of future profitability.
 
 ## Tests
 
