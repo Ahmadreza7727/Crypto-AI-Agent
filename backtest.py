@@ -387,10 +387,11 @@ def signal_quality_at(row, previous_row, cfg, direction, one_hour_direction, fou
         "enabled": len(votes),
         "agreeing": agreeing,
         "regime": regime,
+        "indicator_confirmation": agent.indicator_confirmation(row, direction),
     }
 
 
-def simulate_period(market, df15, df1h, df4h, cfg, start_index, end_index, fee_rate_pct, slippage_pct, funding_rates=None, minimum_quality=None, daily_loss_guard_enabled=True):
+def simulate_period(market, df15, df1h, df4h, cfg, start_index, end_index, fee_rate_pct, slippage_pct, funding_rates=None, minimum_quality=None, daily_loss_guard_enabled=True, min_indicator_score=None):
     """Run a non-overlapping, single-symbol simulation over [start_index,end_index)."""
     risk_cfg = cfg["risk"]
     capital = float(risk_cfg.get("capital_usdt", 250))
@@ -462,6 +463,10 @@ def simulate_period(market, df15, df1h, df4h, cfg, start_index, end_index, fee_r
             if quality_rank.get(quality["grade"], 0) < minimum_rank:
                 i += 1
                 continue
+        indicator_context = quality.get("indicator_confirmation", {})
+        if min_indicator_score is not None and int(indicator_context.get("score", 0)) < int(min_indicator_score):
+            i += 1
+            continue
 
         if require_vwap:
             vwap = signal_row["VWAP20"]
@@ -569,6 +574,9 @@ def simulate_period(market, df15, df1h, df4h, cfg, start_index, end_index, fee_r
             "signal_quality": quality["grade"],
             "enabled_strategy_count": quality["enabled"],
             "agreeing_strategy_votes": quality["agreeing"],
+            "indicator_confirmation_score": int(indicator_context.get("score", 0)),
+            "indicator_confirmation_out_of": int(indicator_context.get("out_of", 0)),
+            "indicator_confirmation_label": indicator_context.get("label", "unknown"),
             "signal_time": df15.iloc[i]["time"].isoformat(),
             "entry_time": df15.iloc[entry_index]["time"].isoformat(),
             "exit_time": df15.iloc[exit_index]["time"].isoformat(),
@@ -996,6 +1004,21 @@ def run_backtest(cfg, symbols=None, markets=None, days=None):
                     else:
                         alert_filtered_trades = []
 
+                    indicator_sensitivity = []
+                    for threshold in (3, 4, 5):
+                        filtered = simulate_period(
+                            market, df15, df1h, df4h, profile_cfg, split, len(df15),
+                            fee_rate_pct, slippage_pct, funding_rates,
+                            minimum_quality=None,
+                            daily_loss_guard_enabled=False,
+                            min_indicator_score=threshold
+                        )
+                        indicator_sensitivity.append({
+                            "minimum_score": threshold,
+                            "out_of": 6,
+                            "metrics": summarize_trades(filtered),
+                        })
+
                     if profile_name == alert_profile:
                         in_sample_diagnostics = diagnose_period(
                             market, df15, df1h, df4h, profile_cfg, 60, split
@@ -1028,6 +1051,7 @@ def run_backtest(cfg, symbols=None, markets=None, days=None):
                         "out_of_sample_diagnostics": out_of_sample_diagnostics,
                         "alert_filtered_out_of_sample": summarize_trades(alert_filtered_trades) if profile_name == alert_profile else None,
                         "alert_filtered_candidate_trades": len(alert_filtered_trades) if profile_name == alert_profile else None,
+                        "indicator_filter_sensitivity": indicator_sensitivity,
                         "in_sample_trades": in_sample_trades,
                         "out_of_sample_trades": test_trades,
                     })
