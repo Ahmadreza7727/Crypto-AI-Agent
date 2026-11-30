@@ -302,6 +302,11 @@ def resolve_bar_exit(direction, high, low, stop, target):
     return None, None
 
 
+def all_in_risk_per_unit(entry, stop, fee_rate, slippage):
+    """Stop distance plus estimated exit slippage and round-trip taker fees."""
+    return abs(float(entry) - float(stop)) + float(stop) * float(slippage) + float(fee_rate) * (float(entry) + float(stop))
+
+
 def simulate_period(market, df15, df1h, df4h, cfg, start_index, end_index, fee_rate_pct, slippage_pct, funding_rates=None):
     """Run a non-overlapping, single-symbol simulation over [start_index,end_index)."""
     risk_cfg = cfg["risk"]
@@ -409,10 +414,11 @@ def simulate_period(market, df15, df1h, df4h, cfg, start_index, end_index, fee_r
             i += 1
             continue
 
-        risk_quantity = risk_budget / stop_distance
+        risk_per_unit = all_in_risk_per_unit(entry, stop, fee_rate, slippage)
+        risk_quantity = risk_budget / risk_per_unit
         max_quantity = (capital * max_leverage) / entry
         quantity = min(risk_quantity, max_quantity)
-        actual_risk = quantity * stop_distance
+        actual_risk = quantity * risk_per_unit
         if quantity <= 0 or actual_risk <= 0:
             i += 1
             continue
@@ -475,6 +481,10 @@ def simulate_period(market, df15, df1h, df4h, cfg, start_index, end_index, fee_r
             "exit_reason": exit_reason,
             "holding_hours": round(hold_hours, 3),
         })
+        exit_day = df15.iloc[exit_index]["time"].date()
+        if exit_day != current_day:
+            current_day = exit_day
+            daily_realized_pnl = 0.0
         daily_realized_pnl += net_pnl
         if daily_realized_pnl <= -daily_loss_limit:
             daily_guard_triggers += 1
@@ -584,6 +594,7 @@ def run_backtest(cfg, symbols=None, markets=None, days=None):
                         "symbol": f"{symbol}/USDT",
                         "candles_15m": len(df15),
                         "candles_1h": len(df1h),
+                        "funding_settlements_loaded": len(funding_rates) if market == "FUTURES" else 0,
                         "in_sample": summarize_trades(in_sample_trades),
                         "out_of_sample": summarize_trades(test_trades),
                         "in_sample_diagnostics": in_sample_diagnostics,
@@ -598,10 +609,10 @@ def run_backtest(cfg, symbols=None, markets=None, days=None):
     out_dir = os.path.join(agent.REPORT_DIR, "backtest")
     os.makedirs(out_dir, exist_ok=True)
     report = {
-        "version": "1.2",
+        "version": "1.3",
         "profiles_tested": ["strict", "balanced", "opportunity", "regime_aware"],
         "generated_at": timestamp.isoformat(),
-        "method": "15m entries aligned with the latest fully closed 1h/4h context at the 15m close plus VWAP and candle confirmation; next-15m-open entry",
+        "method": "Closed 15m signal aligned with latest fully closed 1h context; profile-specific filters and regime routing; next-15m-open entry; stop-first intrabar handling; fees, slippage and historical futures funding included",
         "markets": markets,
         "symbols": symbols,
         "history_days_requested": days,
