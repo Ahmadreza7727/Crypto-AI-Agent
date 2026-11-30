@@ -195,7 +195,7 @@ def direction_at(df, index, cfg):
 
     if not votes:
         return "WAIT"
-    minimum = max(1, int(cfg["scanner"].get("min_strategy_votes", 1)))
+    minimum = agent.required_strategy_votes(cfg, len(votes))
     bullish = sum(vote > 0 for vote in votes)
     bearish = sum(vote < 0 for vote in votes)
     if bullish >= minimum and bullish > bearish:
