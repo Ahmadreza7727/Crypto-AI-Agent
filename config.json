@@ -176,6 +176,11 @@
     "order_block_lookback": 8,
     "stop_buffer_atr": 0.15,
     "risk_reward_ratio": 2,
-    "veto_opposed_4h": true
+    "veto_opposed_4h": true,
+    "min_break_distance_atr": 0.1,
+    "min_break_body_ratio": 0.45,
+    "min_break_volume_ratio": 1.1,
+    "min_stop_atr": 0.35,
+    "max_stop_atr": 2.5
   }
 }
