@@ -1087,6 +1087,7 @@ def main():
     ))
 
     available, errors, results = {}, [], []
+    skipped_symbols = []
 
     for market in cfg["markets"]:
         try:
@@ -1115,12 +1116,27 @@ def main():
     for market in cfg["markets"]:
         for symbol in matched.get(market, []):
             raw_by_tf = {}
+            symbol_unavailable = False
             for timeframe in cfg["timeframes"]:
                 try:
                     raw_by_tf[timeframe] = fetch_candles(market, symbol, timeframe, int(cfg["scanner"]["candle_limit"]), cfg)
+                except requests.HTTPError as exc:
+                    status_code = getattr(getattr(exc, "response", None), "status_code", None)
+                    if status_code == 400:
+                        skipped_symbols.append({
+                            "market": market,
+                            "symbol": symbol,
+                            "reason": "WEEX rejected candle-history request with HTTP 400; symbol is listed in market metadata but not queryable for this scan."
+                        })
+                        log.warning(f"Skipping unsupported {market} symbol {symbol}: WEEX candle endpoint returned HTTP 400.")
+                        symbol_unavailable = True
+                        break
+                    errors.append(f"{market} {symbol} {timeframe}: {exc}")
                 except Exception as exc:
                     errors.append(f"{market} {symbol} {timeframe}: {exc}")
                 time.sleep(pause)
+            if symbol_unavailable:
+                continue
             for profile_name, profile_cfg in profiles:
                 for timeframe, raw_data in raw_by_tf.items():
                     try:
@@ -1174,6 +1190,7 @@ def main():
         "timeframes": cfg["timeframes"],
         "successful_analyses": len(results),
         "failed_analyses": len(errors),
+        "skipped_unsupported_symbols": skipped_symbols,
         "results": results,
         "news_risk_summary": {
             "enabled": bool(cfg.get("news", {}).get("risk_filter_enabled", True)),
@@ -1211,6 +1228,7 @@ def main():
     print(f"Universe source: {UNIVERSE_SOURCE}")
     print(f"Successful analyses: {len(results)}")
     print(f"Failed analyses: {len(errors)}")
+    print(f"Skipped unsupported symbols: {len(skipped_symbols)}")
     print(f"Actionable BUY entries (15m/5m): {buy_count}")
     print(f"Actionable SHORT entries (15m/5m): {short_count}")
     print(f"WAIT / EXIT_BIAS entries (15m/5m): {wait_count}")
