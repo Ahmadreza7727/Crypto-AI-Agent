@@ -534,6 +534,24 @@ def build_trade_plan(direction, market, price, atr, cfg):
     }
 
 
+def classify_regime(row, routing):
+    """ADX/ATR regime label from the latest closed candle."""
+    if not routing.get("enabled", False):
+        return "unclassified"
+    close = float(row["close"])
+    atr = float(row["ATR"])
+    adx = float(row["ADX"]) if pd.notna(row.get("ADX")) else float("nan")
+    if close <= 0 or atr <= 0 or pd.isna(adx):
+        return "unknown"
+    if atr / close * 100 >= float(routing.get("max_atr_pct", 2.5)):
+        return "high_volatility"
+    if adx >= float(routing.get("adx_trend_min", 25)):
+        return "trending"
+    if adx <= float(routing.get("adx_range_max", 18)):
+        return "ranging"
+    return "transitional"
+
+
 def analyze_one(market, symbol, timeframe, cfg, raw_data=None):
     raw = raw_data if raw_data is not None else fetch_candles(
         market, symbol, timeframe,
@@ -544,13 +562,37 @@ def analyze_one(market, symbol, timeframe, cfg, raw_data=None):
 
     needed = [
         "close", "EMA20", "EMA50", "RSI", "MACD",
-        "MACD_SIGNAL", "ATR", "BB_UPPER", "BB_LOWER"
+        "MACD_SIGNAL", "ATR", "ADX", "BB_UPPER", "BB_LOWER"
     ]
     if row[needed].isna().any():
         raise ValueError("Indicator values are incomplete")
 
+    strategy_cfg = cfg["strategies"]
+    regime = classify_regime(row, cfg.get("regime_routing", {}))
+    if cfg.get("profile", {}).get("id") == "regime_aware":
+        if regime in ("high_volatility", "unknown"):
+            return {
+                "market": market, "symbol": symbol, "timeframe": timeframe,
+                "direction": "WAIT", "reason": f"Regime filter: {regime}; no entry",
+                "market_regime": regime, "strategy_votes": {"bullish": 0, "bearish": 0, "enabled": 0}
+            }
+        import copy
+        strategy_cfg = copy.deepcopy(strategy_cfg)
+        if regime == "ranging":
+            strategy_cfg["ema_rsi_macd"]["enabled"] = False
+            strategy_cfg["breakout_volume"]["enabled"] = False
+            strategy_cfg["bollinger_rsi"]["enabled"] = True
+        elif regime == "trending":
+            strategy_cfg["ema_rsi_macd"]["enabled"] = True
+            strategy_cfg["breakout_volume"]["enabled"] = True
+            strategy_cfg["bollinger_rsi"]["enabled"] = False
+        else:
+            strategy_cfg["ema_rsi_macd"]["enabled"] = True
+            strategy_cfg["breakout_volume"]["enabled"] = False
+            strategy_cfg["bollinger_rsi"]["enabled"] = False
+
     votes, reasons = [], []
-    for name, settings in cfg["strategies"].items():
+    for name, settings in strategy_cfg.items():
         if not settings.get("enabled", False):
             continue
         vote, reason = strategy_vote(name, row, prev, settings)
