@@ -3,14 +3,19 @@ import json
 import time
 import logging
 import csv
+import re
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 
 import requests
 import pandas as pd
 
+import price_action
+import price_action_strategy
+
 # ============================================================
-# CRYPTO AI AGENT V5.0
+# CRYPTO AI AGENT V6.0
 # WEEX SPOT + USDT FUTURES | CMC TOP-N / COINGECKO FALLBACK
 # Multi-timeframe analysis only. NO live order execution.
 # ============================================================
@@ -25,7 +30,7 @@ CMC_URL = "https://pro-api.coinmarketcap.com/public-api/v3/cryptocurrency/listin
 COINGECKO_URL = "https://api.coingecko.com/api/v3/coins/markets"
 
 SESSION = requests.Session()
-SESSION.headers.update({"User-Agent": "Crypto-AI-Agent/5.0"})
+SESSION.headers.update({"User-Agent": "Crypto-AI-Agent/6.0"})
 UNIVERSE_SOURCE = "unknown"
 
 logging.basicConfig(level=logging.INFO, format="%(message)s")
@@ -134,6 +139,14 @@ def request_json(url, params=None, headers=None, retries=3, timeout=25):
             raise
 
     raise RuntimeError(f"Request failed: {last_error}")
+
+
+def is_unsupported_market_symbol_error(exc):
+    """WEEX may list a symbol in metadata while rejecting its candle history."""
+    return (
+        isinstance(exc, requests.HTTPError)
+        and getattr(getattr(exc, "response", None), "status_code", None) == 400
+    )
 
 
 def get_weex_symbols(market, cfg):
@@ -374,8 +387,11 @@ def calculate_indicators(df):
     df = df.copy()
     close = df["close"]
 
-    df["EMA20"] = close.ewm(span=20, adjust=False).mean()
-    df["EMA50"] = close.ewm(span=50, adjust=False).mean()
+    # Trend stack: fast/medium/long EMAs and SMAs.
+    for span in (20, 50, 100, 200):
+        df[f"EMA{span}"] = close.ewm(span=span, adjust=False).mean()
+    for span in (20, 50, 100, 200):
+        df[f"SMA{span}"] = close.rolling(span, min_periods=span).mean()
 
     delta = close.diff()
     gain = delta.clip(lower=0)
@@ -391,6 +407,7 @@ def calculate_indicators(df):
     ema26 = close.ewm(span=26, adjust=False).mean()
     df["MACD"] = ema12 - ema26
     df["MACD_SIGNAL"] = df["MACD"].ewm(span=9, adjust=False).mean()
+    df["MACD_HIST"] = df["MACD"] - df["MACD_SIGNAL"]
 
     prev_close = close.shift(1)
     tr = pd.concat([
@@ -400,11 +417,26 @@ def calculate_indicators(df):
     ], axis=1).max(axis=1)
     df["ATR"] = tr.rolling(14).mean()
 
+    up_move = df["high"].diff()
+    down_move = -df["low"].diff()
+    plus_dm = up_move.where((up_move > down_move) & (up_move > 0), 0.0)
+    minus_dm = down_move.where((down_move > up_move) & (down_move > 0), 0.0)
+    atr_for_adx = tr.rolling(14).mean().replace(0, float("nan"))
+    plus_di = 100 * plus_dm.rolling(14).mean() / atr_for_adx
+    minus_di = 100 * minus_dm.rolling(14).mean() / atr_for_adx
+    dx = 100 * (plus_di - minus_di).abs() / (plus_di + minus_di).replace(0, float("nan"))
+    df["ADX"] = dx.rolling(14).mean()
+
     typical = (df["high"] + df["low"] + df["close"]) / 3
     vol_sum = df["volume"].rolling(20).sum()
     df["VWAP20"] = (typical * df["volume"]).rolling(20).sum() / vol_sum.replace(0, float("nan"))
 
     df["VOL_SMA20"] = df["volume"].rolling(20).mean()
+    df["RELATIVE_VOLUME20"] = df["volume"] / df["VOL_SMA20"].replace(0, float("nan"))
+    signed_volume = df["volume"] * close.diff().apply(lambda x: 1 if x > 0 else (-1 if x < 0 else 0))
+    df["OBV"] = signed_volume.fillna(0).cumsum()
+    df["OBV_EMA20"] = df["OBV"].ewm(span=20, adjust=False).mean()
+    df["OBV_TREND"] = df["OBV"] - df["OBV_EMA20"]
     df["BB_MID"] = close.rolling(20).mean()
     bb_std = close.rolling(20).std()
     df["BB_UPPER"] = df["BB_MID"] + 2 * bb_std
@@ -413,6 +445,83 @@ def calculate_indicators(df):
     df["PREV_LOW20"] = df["low"].shift(1).rolling(20).min()
     return df
 
+
+
+
+def indicator_snapshot(row):
+    """JSON-safe, human-readable snapshot of complementary indicator context."""
+    def value(key, digits=8):
+        item = row.get(key)
+        return round(float(item), digits) if pd.notna(item) else None
+
+    close = value("close")
+    ema20, ema50, ema200 = value("EMA20"), value("EMA50"), value("EMA200")
+    sma50, sma200 = value("SMA50"), value("SMA200")
+    if close is not None and ema20 is not None and ema50 is not None:
+        trend = "bullish" if close > ema20 > ema50 else (
+            "bearish" if close < ema20 < ema50 else "mixed"
+        )
+    else:
+        trend = "unknown"
+    macd_hist = value("MACD_HIST")
+    obv_trend = value("OBV_TREND")
+    return {
+        # Legacy aliases remain for the report, Telegram and multi-timeframe consumers.
+        "rsi": value("RSI", 2), "ema20": ema20, "ema50": ema50,
+        "macd": value("MACD"), "macd_signal": value("MACD_SIGNAL"),
+        "atr": value("ATR"), "adx": value("ADX", 2), "vwap20": value("VWAP20"),
+        "rsi_14": value("RSI", 2),
+        "ema_20": ema20, "ema_50": ema50, "ema_100": value("EMA100"),
+        "ema_200": ema200,
+        "sma_20": value("SMA20"), "sma_50": sma50,
+        "sma_100": value("SMA100"), "sma_200": sma200,
+        "trend_stack": trend,
+        "price_vs_ema200": ("above" if close > ema200 else "below") if close is not None and ema200 is not None else "unavailable",
+        "price_vs_sma200": ("above" if close > sma200 else "below") if close is not None and sma200 is not None else "unavailable",
+        "macd": value("MACD"), "macd_signal": value("MACD_SIGNAL"),
+        "macd_histogram": macd_hist,
+        "macd_momentum": ("bullish" if macd_hist > 0 else "bearish" if macd_hist < 0 else "flat") if macd_hist is not None else "unavailable",
+        "atr_14": value("ATR"), "adx_14": value("ADX", 2),
+        "vwap_20": value("VWAP20"),
+        "relative_volume_20": value("RELATIVE_VOLUME20", 2),
+        "obv": value("OBV"), "obv_trend": ("rising" if obv_trend > 0 else "falling" if obv_trend < 0 else "flat") if obv_trend is not None else "unavailable",
+    }
+
+
+def indicator_confirmation(row, direction):
+    """Directional context score only; intentionally does not alter entry decisions."""
+    if direction not in ("LONG", "SHORT"):
+        return {"score": 0, "out_of": 6, "label": "not_scored", "factors": []}
+    sign = 1 if direction == "LONG" else -1
+    factors = []
+    close = float(row["close"])
+    ema20, ema50, ema200 = row.get("EMA20"), row.get("EMA50"), row.get("EMA200")
+    if all(pd.notna(x) for x in (ema20, ema50, ema200)):
+        aligned = (close > float(ema20) > float(ema50) and close > float(ema200)) if sign > 0 else (
+            close < float(ema20) < float(ema50) and close < float(ema200)
+        )
+        factors.append({"name": "ema_trend_stack", "aligned": bool(aligned)})
+    hist = row.get("MACD_HIST")
+    if pd.notna(hist):
+        factors.append({"name": "macd_momentum", "aligned": float(hist) * sign > 0})
+    rsi = row.get("RSI")
+    if pd.notna(rsi):
+        value = float(rsi)
+        factors.append({"name": "rsi_momentum_zone", "aligned": (50 <= value <= 70) if sign > 0 else (30 <= value <= 50)})
+    obv = row.get("OBV_TREND")
+    if pd.notna(obv):
+        factors.append({"name": "obv_flow", "aligned": float(obv) * sign > 0})
+    adx = row.get("ADX")
+    if pd.notna(adx):
+        factors.append({"name": "adx_trend_strength", "aligned": float(adx) >= 20})
+    relvol = row.get("RELATIVE_VOLUME20")
+    if pd.notna(relvol):
+        factors.append({"name": "relative_volume", "aligned": float(relvol) >= 1.2})
+    score, total = sum(bool(x["aligned"]) for x in factors), len(factors)
+    ratio = score / total if total else 0
+    label = "supportive" if ratio >= 0.67 else ("mixed" if ratio >= 0.34 else "weak")
+    return {"score": score, "out_of": total, "label": label, "factors": factors,
+            "note": "Research metadata only; does not veto or create a trade signal."}
 
 def strategy_vote(name, row, prev, settings):
     if not settings.get("enabled", True):
@@ -428,10 +537,18 @@ def strategy_vote(name, row, prev, settings):
     vol_sma = float(row["VOL_SMA20"]) if pd.notna(row["VOL_SMA20"]) else 0
 
     if name == "ema_rsi_macd":
-        if price > ema20 > ema50 and rsi >= float(settings.get("long_rsi_min", 52)) and macd > macd_signal:
-            return 1, "EMA trend + RSI + MACD bullish"
-        if price < ema20 < ema50 and rsi <= float(settings.get("short_rsi_max", 48)) and macd < macd_signal:
-            return -1, "EMA trend + RSI + MACD bearish"
+        if (
+            price > ema20 > ema50
+            and float(settings.get("long_rsi_min", 52)) <= rsi <= float(settings.get("long_rsi_max", 68))
+            and macd > macd_signal
+        ):
+            return 1, "EMA trend + bounded RSI + MACD bullish"
+        if (
+            price < ema20 < ema50
+            and float(settings.get("short_rsi_min", 32)) <= rsi <= float(settings.get("short_rsi_max", 48))
+            and macd < macd_signal
+        ):
+            return -1, "EMA trend + bounded RSI + MACD bearish"
         return 0, "EMA/RSI/MACD conditions not aligned"
 
     if name == "breakout_volume":
@@ -499,9 +616,13 @@ def build_trade_plan(direction, market, price, atr, cfg):
     if stop <= 0 or target <= 0:
         raise ValueError("Calculated stop/target is not positive")
 
-    risk_qty = risk_amount / stop_distance
+    fee_rate = float(cfg.get("backtest", {}).get("fee_rate_pct", 0.06)) / 100.0
+    slippage = float(cfg.get("backtest", {}).get("slippage_pct", 0.02)) / 100.0
+    risk_per_unit = stop_distance + stop * slippage + fee_rate * (price + stop)
+    risk_qty = risk_amount / risk_per_unit
     max_qty = (capital * max_leverage) / price
     qty = min(risk_qty, max_qty)
+    estimated_all_in_risk = qty * risk_per_unit
 
     return {
         "entry": round(price, 10),
@@ -509,6 +630,9 @@ def build_trade_plan(direction, market, price, atr, cfg):
         "take_profit": round(target, 10),
         "risk_reward": rr,
         "risk_amount_usdt": round(risk_amount, 2),
+        "estimated_all_in_risk_usdt": round(estimated_all_in_risk, 6),
+        "risk_estimate_includes_fees_and_slippage": True,
+        "funding_cost_included_in_risk_estimate": False,
         "estimated_base_quantity": round(qty, 10),
         "estimated_position_value_usdt": round(qty * price, 2),
         "calculation_only": True,
@@ -516,23 +640,87 @@ def build_trade_plan(direction, market, price, atr, cfg):
     }
 
 
-def analyze_one(market, symbol, timeframe, cfg):
-    raw = fetch_candles(
+def classify_regime(row, routing):
+    """ADX/ATR regime label from the latest closed candle."""
+    if not routing.get("enabled", False):
+        return "unclassified"
+    close = float(row["close"])
+    atr = float(row["ATR"])
+    adx = float(row["ADX"]) if pd.notna(row.get("ADX")) else float("nan")
+    if close <= 0 or atr <= 0 or pd.isna(adx):
+        return "unknown"
+    if atr / close * 100 >= float(routing.get("max_atr_pct", 2.5)):
+        return "high_volatility"
+    if adx >= float(routing.get("adx_trend_min", 25)):
+        return "trending"
+    if adx <= float(routing.get("adx_range_max", 18)):
+        return "ranging"
+    return "transitional"
+
+def required_strategy_votes(cfg, enabled_vote_count):
+    """Require configured consensus, but never demand more votes than routing enabled."""
+    enabled = max(0, int(enabled_vote_count))
+    configured = max(1, int(cfg.get("scanner", {}).get("min_strategy_votes", 1)))
+    if cfg.get("profile", {}).get("id") == "regime_aware":
+        return min(configured, enabled) if enabled else 1
+    return configured
+
+
+def analyze_one(market, symbol, timeframe, cfg, raw_data=None):
+    raw = raw_data if raw_data is not None else fetch_candles(
         market, symbol, timeframe,
         int(cfg["scanner"]["candle_limit"]), cfg
     )
     df = calculate_indicators(raw)
     row, prev = df.iloc[-1], df.iloc[-2]
+    price_action_report = price_action.analyze_price_action(
+        df[["open", "high", "low", "close", "volume"]].to_dict("records"),
+        cfg.get("price_action", {})
+    )
 
     needed = [
         "close", "EMA20", "EMA50", "RSI", "MACD",
-        "MACD_SIGNAL", "ATR", "BB_UPPER", "BB_LOWER"
+        "MACD_SIGNAL", "ATR", "ADX", "BB_UPPER", "BB_LOWER"
     ]
     if row[needed].isna().any():
         raise ValueError("Indicator values are incomplete")
 
+    strategy_cfg = cfg["strategies"]
+    regime = classify_regime(row, cfg.get("regime_routing", {}))
+    if cfg.get("profile", {}).get("id") == "regime_aware":
+        if regime in ("high_volatility", "unknown"):
+            price, atr = float(row["close"]), float(row["ATR"])
+            return {
+                "exchange": "WEEX", "market": market, "symbol": f"{symbol}/USDT",
+                "timeframe": timeframe, "market_regime": regime,
+                "price": round(price, 10), "candle_open": round(float(row["open"]), 10),
+                "candle_time": row["time"].isoformat(),
+                "indicators": indicator_snapshot(row),
+                "price_action": price_action_report,
+                "indicator_confirmation": indicator_confirmation(row, "WAIT"),
+                "strategy_votes": {"bullish": 0, "bearish": 0, "enabled": 0, "minimum_required": 0},
+                "direction": "WAIT", "signal": "WAIT",
+                "trade_plan": build_trade_plan("WAIT", market, price, atr, cfg),
+                "strategy_details": [], "reason": f"Regime filter: {regime}; no entry",
+                "note": "Analysis only. No live order is sent."
+            }
+        import copy
+        strategy_cfg = copy.deepcopy(strategy_cfg)
+        if regime == "ranging":
+            strategy_cfg["ema_rsi_macd"]["enabled"] = False
+            strategy_cfg["breakout_volume"]["enabled"] = False
+            strategy_cfg["bollinger_rsi"]["enabled"] = True
+        elif regime == "trending":
+            strategy_cfg["ema_rsi_macd"]["enabled"] = True
+            strategy_cfg["breakout_volume"]["enabled"] = True
+            strategy_cfg["bollinger_rsi"]["enabled"] = False
+        else:
+            strategy_cfg["ema_rsi_macd"]["enabled"] = True
+            strategy_cfg["breakout_volume"]["enabled"] = False
+            strategy_cfg["bollinger_rsi"]["enabled"] = False
+
     votes, reasons = [], []
-    for name, settings in cfg["strategies"].items():
+    for name, settings in strategy_cfg.items():
         if not settings.get("enabled", False):
             continue
         vote, reason = strategy_vote(name, row, prev, settings)
@@ -544,7 +732,7 @@ def analyze_one(market, symbol, timeframe, cfg):
 
     bullish = sum(v > 0 for v in votes)
     bearish = sum(v < 0 for v in votes)
-    min_votes = max(1, int(cfg["scanner"].get("min_strategy_votes", 1)))
+    min_votes = required_strategy_votes(cfg, len(votes))
 
     if bullish >= min_votes and bullish > bearish:
         direction = "LONG"
@@ -570,19 +758,16 @@ def analyze_one(market, symbol, timeframe, cfg):
         "market": market,
         "symbol": f"{symbol}/USDT",
         "timeframe": timeframe,
+        "market_regime": regime,
         "price": round(price, 10),
+        "candle_open": round(float(row["open"]), 10),
         "candle_time": row["time"].isoformat(),
-        "indicators": {
-            "rsi": round(float(row["RSI"]), 2),
-            "ema20": round(float(row["EMA20"]), 10),
-            "ema50": round(float(row["EMA50"]), 10),
-            "macd": round(float(row["MACD"]), 10),
-            "macd_signal": round(float(row["MACD_SIGNAL"]), 10),
-            "atr": round(atr, 10),
-            "vwap20": round(float(row["VWAP20"]), 10) if pd.notna(row["VWAP20"]) else None
-        },
+        "indicators": indicator_snapshot(row),
+        "price_action": price_action_report,
+        "indicator_confirmation": indicator_confirmation(row, direction),
         "strategy_votes": {
             "bullish": int(bullish), "bearish": int(bearish),
+            "enabled": len(votes),
             "minimum_required": min_votes
         },
         "direction": direction,
@@ -595,35 +780,39 @@ def analyze_one(market, symbol, timeframe, cfg):
 
 
 def apply_multi_timeframe_filter(results, cfg):
-    """Only permit 15m entries aligned with 1h; 5m must also align with 15m.
-    4h is context only and never emits an entry signal.
-    """
-    by_key = {
-        (r["market"], r["symbol"]): {}
-        for r in results
-    }
+    """Apply 1h/15m alignment plus optional 4h, VWAP and candle-quality vetoes."""
+    by_key = {}
     for result in results:
-        by_key.setdefault((result["market"], result["symbol"]), {})[
+        by_key.setdefault((result.get("profile", "default"), result["market"], result["symbol"]), {})[
             result["timeframe"]
         ] = result
 
-    for key, frames in by_key.items():
+    filters = cfg.get("entry_filters", {})
+    block_if_4h_opposed = bool(filters.get("block_if_4h_opposed", False))
+    require_vwap = bool(filters.get("require_vwap_alignment", False))
+    require_candle = bool(filters.get("require_candle_confirmation", False))
+
+    for frames in by_key.values():
         one_hour = frames.get("1h")
         fifteen = frames.get("15m")
+        four_hour = frames.get("4h")
 
-        # The 1h chart defines direction; it is context, never an entry trigger.
-        if one_hour:
-            one_hour["context_only"] = True
-            one_hour["signal"] = "CONTEXT_ONLY"
-            one_hour["trade_plan"] = build_trade_plan(
-                "WAIT", one_hour["market"], one_hour["price"],
-                one_hour["indicators"]["atr"], cfg
-            )
+        # Higher timeframes provide context and never create entry signals.
+        for context in (one_hour, four_hour):
+            if context:
+                context["context_only"] = True
+                context["signal"] = "CONTEXT_ONLY"
+                context["trade_plan"] = build_trade_plan(
+                    "WAIT", context["market"], context["price"],
+                    context["indicators"]["atr"], cfg
+                )
 
         for tf in ("15m", "5m"):
             item = frames.get(tf)
             if not item or item.get("direction") == "WAIT":
                 continue
+
+            reasons = []
             required = [one_hour]
             if tf == "5m":
                 required.append(fifteen)
@@ -634,30 +823,112 @@ def apply_multi_timeframe_filter(results, cfg):
                 for ref in required
             )
             if not aligned:
+                reasons.append("higher-timeframe direction mismatch")
+
+            direction = item.get("direction")
+            if (
+                block_if_4h_opposed
+                and four_hour is not None
+                and four_hour.get("direction") in ("LONG", "SHORT")
+                and four_hour.get("direction") != direction
+            ):
+                reasons.append("4h context opposes the entry direction")
+
+            if require_vwap:
+                vwap = item.get("indicators", {}).get("vwap20")
+                price = float(item.get("price", 0))
+                if vwap is None or (
+                    direction == "LONG" and price <= float(vwap)
+                ) or (
+                    direction == "SHORT" and price >= float(vwap)
+                ):
+                    reasons.append("price is not aligned with rolling VWAP")
+
+            if require_candle:
+                candle_open = item.get("candle_open")
+                price = float(item.get("price", 0))
+                if candle_open is None or (
+                    direction == "LONG" and price <= float(candle_open)
+                ) or (
+                    direction == "SHORT" and price >= float(candle_open)
+                ):
+                    reasons.append("15m/5m candle confirmation failed")
+
+            if reasons:
                 item["direction"] = "WAIT"
                 item["signal"] = "WAIT"
                 item["trade_plan"] = build_trade_plan(
                     "WAIT", item["market"], item["price"], item["indicators"]["atr"], cfg
                 )
-                item["filter_reason"] = (
-                    "Entry blocked: timeframe direction is not aligned "
-                    "with the required higher-timeframe trend."
-                )
+                item["filter_reason"] = "Entry blocked: " + "; ".join(reasons) + "."
             else:
                 item["filter_reason"] = (
-                    "Aligned with 1h trend"
-                    if tf == "15m"
-                    else "Aligned with both 1h trend and 15m setup"
+                    "Aligned with 1h trend and enabled 4h/VWAP/candle filters"
                 )
+    return results
 
-        four_hour = frames.get("4h")
-        if four_hour:
-            four_hour["context_only"] = True
-            four_hour["signal"] = "CONTEXT_ONLY"
-            four_hour["trade_plan"] = build_trade_plan(
-                "WAIT", four_hour["market"], four_hour["price"],
-                four_hour["indicators"]["atr"], cfg
-            )
+
+def parse_news_published_at(entry):
+    """Parse RSS/Atom publication time; return None when source omits a usable timestamp."""
+    candidates = ["pubDate", "published", "updated",
+        "{http://www.w3.org/2005/Atom}published", "{http://www.w3.org/2005/Atom}updated"]
+    for tag in candidates:
+        node = entry.find(tag)
+        raw = (node.text or "").strip() if node is not None else ""
+        if not raw:
+            continue
+        try:
+            parsed = parsedate_to_datetime(raw)
+        except (TypeError, ValueError, OverflowError):
+            try:
+                parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+            except ValueError:
+                continue
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed.astimezone(timezone.utc)
+    return None
+
+
+def apply_news_risk_filter(results, news_items, cfg, now=None):
+    """Flag actionable signals near timestamped, high-impact headlines; never guess missing dates."""
+    news_cfg = cfg.get("news", {})
+    if not news_cfg.get("risk_filter_enabled", True):
+        return results
+    now = now or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    window = max(0.0, float(news_cfg.get("risk_window_hours", 3)))
+    keywords = [str(x).lower() for x in news_cfg.get("risk_keywords", [
+        "fed", "fomc", "rate decision", "interest rate", "cpi", "inflation",
+        "sec", "regulation", "lawsuit", "hack", "exploit", "security breach",
+        "exchange outage", "liquidation", "bankruptcy", "depeg", "etf approval", "etf rejection"
+    ])]
+    recent_risk = []
+    for item in news_items or []:
+        published = item.get("published_at")
+        if not published:
+            continue
+        try:
+            stamp = datetime.fromisoformat(str(published).replace("Z", "+00:00"))
+            if stamp.tzinfo is None:
+                stamp = stamp.replace(tzinfo=timezone.utc)
+            age_hours = (now - stamp.astimezone(timezone.utc)).total_seconds() / 3600
+        except (TypeError, ValueError):
+            continue
+        title = str(item.get("title", ""))
+        title_lower = title.lower()
+        matched = [word for word in keywords if (
+            word in title_lower if " " in word else re.search(r"\b" + re.escape(word) + r"\b", title_lower)
+        )]
+        if 0 <= age_hours <= window and matched:
+            recent_risk.append({"title": title, "published_at": stamp.isoformat(), "matched_keywords": matched})
+    for result in results:
+        actionable = result.get("timeframe") in ("15m", "5m") and result.get("signal") in ("BUY", "SHORT")
+        result["news_risk_flag"] = bool(actionable and recent_risk)
+        result["news_risk_headlines"] = [x["title"] for x in recent_risk] if result["news_risk_flag"] else []
+        if result["news_risk_flag"]:
+            result["news_risk_reason"] = "Recent timestamped high-impact headline; manual review required"
     return results
 
 
@@ -685,7 +956,9 @@ def fetch_news(cfg):
                     link = link_node.text or link_node.attrib.get("href", "")
                 if title and title not in seen:
                     seen.add(title)
-                    items.append({"title": title, "link": link, "source": feed_url})
+                    published = parse_news_published_at(entry)
+                    items.append({"title": title, "link": link, "source": feed_url,
+                        "published_at": published.isoformat() if published else None})
         except Exception as exc:
             log.warning(f"News feed unavailable ({feed_url}): {exc}")
     return items[:30]
@@ -693,12 +966,14 @@ def fetch_news(cfg):
 
 def export_csv(results, report_dir, timestamp):
     path = os.path.join(
-        report_dir, timestamp.strftime("weex_v5_signals_%Y%m%d_%H%M%S.csv")
+        report_dir, timestamp.strftime("weex_v6_signals_%Y%m%d_%H%M%S.csv")
     )
     columns = [
+        "profile", "profile_label_fa", "signal_quality", "signal_quality_score",
+        "market_regime", "adx", "news_risk_flag", "news_risk_reason",
         "exchange", "market", "symbol", "timeframe", "candle_time",
         "price", "direction", "signal", "rsi", "atr", "entry",
-        "stop_loss", "take_profit", "risk_amount_usdt",
+        "stop_loss", "take_profit", "risk_amount_usdt", "estimated_all_in_risk_usdt",
         "estimated_position_value_usdt", "filter_reason"
     ]
     with open(path, "w", newline="", encoding="utf-8-sig") as handle:
@@ -711,37 +986,108 @@ def export_csv(results, report_dir, timestamp):
             row.update({
                 "rsi": indicators.get("rsi"),
                 "atr": indicators.get("atr"),
+                "adx": indicators.get("adx"),
                 "entry": plan.get("entry"),
                 "stop_loss": plan.get("stop_loss"),
                 "take_profit": plan.get("take_profit"),
                 "risk_amount_usdt": plan.get("risk_amount_usdt"),
+                "estimated_all_in_risk_usdt": plan.get("estimated_all_in_risk_usdt"),
                 "estimated_position_value_usdt": plan.get("estimated_position_value_usdt")
             })
             writer.writerow(row)
     return path
 
 
-def send_telegram_alerts(results):
-    """Send only filtered 15m/5m signals. Missing credentials safely disables alerts."""
+def select_telegram_alerts(results, cfg, now=None):
+    """Select fresh, deduplicated paper alerts from one configured profile."""
+    alert_cfg = cfg.get("telegram", {})
+    selected_profile = str(alert_cfg.get("alert_profile", "regime_aware"))
+    minimum_quality = str(alert_cfg.get("minimum_signal_quality", "MEDIUM")).upper()
+    quality_rank = {"LOW": 1, "MEDIUM": 2, "HIGH": 3}
+    minimum_rank = quality_rank.get(minimum_quality, 2)
+    max_alerts = max(1, int(alert_cfg.get("max_alerts_per_run", 10)))
+    max_age_minutes = max(0.5, float(alert_cfg.get("max_signal_age_minutes", 5)))
+    now = now or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    else:
+        now = now.astimezone(timezone.utc)
+
+    candidates = []
+    for item in results:
+        timeframe = item.get("timeframe")
+        if item.get("profile") != selected_profile:
+            continue
+        if timeframe not in ("15m", "5m"):
+            continue
+        if item.get("signal") not in ("BUY", "SHORT"):
+            continue
+        if item.get("news_risk_flag", False):
+            continue
+        if item.get("trade_plan", {}).get("entry") is None:
+            continue
+        if quality_rank.get(str(item.get("signal_quality", "LOW")).upper(), 0) < minimum_rank:
+            continue
+
+        # A stateless freshness window prevents the same closed candle being
+        # re-alerted on each five-minute workflow run. Missing timestamps fail closed.
+        try:
+            candle_time = datetime.fromisoformat(
+                str(item.get("candle_time", "")).replace("Z", "+00:00")
+            )
+            if candle_time.tzinfo is None:
+                continue
+            candle_close_ts = candle_time.timestamp() + timeframe_ms(timeframe) / 1000.0
+            age_minutes = (now.timestamp() - candle_close_ts) / 60.0
+            if age_minutes < 0 or age_minutes >= max_age_minutes:
+                continue
+        except (TypeError, ValueError, OverflowError):
+            continue
+
+        candidates.append(item)
+
+    # Prefer 15m, then higher heuristic grades; 5m is only a fallback.
+    candidates.sort(key=lambda item: (
+        0 if item.get("timeframe") == "15m" else 1,
+        -int(item.get("signal_quality_score", 0) or 0)
+    ))
+    selected = []
+    seen = set()
+    for item in candidates:
+        key = (item.get("market"), item.get("symbol"), item.get("signal"))
+        if key in seen:
+            continue
+        seen.add(key)
+        selected.append(item)
+        if len(selected) >= max_alerts:
+            break
+    return selected
+
+
+def send_telegram_alerts(results, cfg):
+    """Send deduplicated paper-only alerts from the configured profile."""
     token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
     chat_id = os.getenv("TELEGRAM_CHAT_ID", "").strip()
     if not token or not chat_id:
         return {"enabled": False, "sent": 0, "reason": "Telegram credentials not configured"}
-    candidates = [
-        r for r in results
-        if r.get("timeframe") in ("15m", "5m")
-        and r.get("signal") in ("BUY", "SHORT")
-        and r.get("trade_plan", {}).get("entry") is not None
-    ]
+    alert_cfg = cfg.get("telegram", {})
+    candidates = select_telegram_alerts(results, cfg)
     sent = 0
-    for item in candidates[:20]:
+    paper_only = bool(alert_cfg.get("paper_only", True))
+    for item in candidates:
         plan = item["trade_plan"]
+        prefix = (
+            "PAPER ONLY — strategy has not passed out-of-sample profitability validation.\n"
+            if paper_only else ""
+        )
         message = (
-            f"WEEX {item['market']} {item['symbol']} {item['timeframe']} "
-            f"{item['signal']}\nEntry: {plan['entry']}\n"
-            f"Stop: {plan['stop_loss']}\nTarget: {plan['take_profit']}\n"
-            f"Risk: {plan['risk_amount_usdt']} USDT\n"
-            "Analysis only — place orders manually."
+            prefix
+            + f"WEEX {item['market']} {item['symbol']} {item['timeframe']} "
+            f"{item['signal']} | {item.get('profile_label_fa', item.get('profile'))} | اعتبار: {item.get('signal_quality', 'نامشخص')}\n"
+            f"Entry: {plan['entry']}\nStop: {plan['stop_loss']}\nTarget: {plan['take_profit']}\n"
+            f"Risk incl. est. fees/slippage: {plan.get('estimated_all_in_risk_usdt', plan['risk_amount_usdt'])} USDT\n"
+            f"Regime: {item.get('market_regime', 'نامشخص')}\n"
+            "Analysis only — no order was placed."
         )
         try:
             response = SESSION.post(
@@ -757,8 +1103,76 @@ def send_telegram_alerts(results):
                 log.warning(f"Telegram rejected alert: {payload}")
         except Exception as exc:
             log.warning(f"Telegram alert failed: {exc}")
-    return {"enabled": True, "sent": sent}
+    return {
+        "enabled": True, "sent": sent, "selected": len(candidates),
+        "profile": alert_cfg.get("alert_profile", "regime_aware"),
+        "paper_only": paper_only
+    }
 
+
+
+def strategy_profiles(base_cfg):
+    """Four profiles; regime-aware routing is evaluated alongside fixed profiles."""
+    import copy
+    profiles = []
+    for name, label in (("strict", "محافظه‌کارانه"), ("balanced", "متعادل"), ("opportunity", "فرصت‌محور"), ("regime_aware", "هوشمندِ وضعیت بازار")):
+        cfg = copy.deepcopy(base_cfg)
+        cfg["profile"] = {"id": name, "label_fa": label}
+        if name == "strict":
+            cfg["scanner"]["min_strategy_votes"] = 2
+            cfg["entry_filters"] = {"require_vwap_alignment": True, "require_candle_confirmation": True, "block_if_4h_opposed": True}
+        else:
+            cfg["scanner"]["min_strategy_votes"] = 1
+            cfg["entry_filters"] = {"require_vwap_alignment": False, "require_candle_confirmation": False, "block_if_4h_opposed": False}
+        if name == "opportunity":
+            cfg["strategies"]["ema_rsi_macd"].update({"long_rsi_min": 48, "long_rsi_max": 72, "short_rsi_min": 28, "short_rsi_max": 52})
+            cfg["strategies"]["breakout_volume"]["volume_multiplier"] = 1.2
+        if name == "regime_aware":
+            # Require two votes when two regime-appropriate strategies are active.
+            # Ranging/transitional routing may activate one strategy; it can signal,
+            # but signal-quality grading caps single-strategy setups below HIGH.
+            cfg["scanner"]["min_strategy_votes"] = 2
+            cfg["regime_routing"] = {"enabled": True, "adx_range_max": 18, "adx_trend_min": 25, "max_atr_pct": 2.5}
+            cfg["entry_filters"] = {"require_vwap_alignment": True, "require_candle_confirmation": True, "block_if_4h_opposed": True}
+        profiles.append((name, cfg))
+    return profiles
+
+
+def label_signal_quality(results):
+    """Heuristic confluence grade, not a statistically calibrated win probability."""
+    grouped = {}
+    for item in results:
+        grouped.setdefault((item.get("profile"), item["market"], item["symbol"]), {})[item["timeframe"]] = item
+    for frames in grouped.values():
+        for tf in ("15m", "5m"):
+            item = frames.get(tf)
+            if not item:
+                continue
+            votes = item.get("strategy_votes", {})
+            enabled = max(1, int(votes.get("enabled", 2)))
+            agreeing = max(int(votes.get("bullish", 0)), int(votes.get("bearish", 0)))
+            # Neutral strategies count too: one vote out of two is not full consensus.
+            score = int(40 * min(agreeing, enabled) / enabled)
+            one_hour = frames.get("1h")
+            if one_hour and one_hour.get("direction") == item.get("direction") and item.get("direction") in ("LONG", "SHORT"):
+                score += 20
+            four_hour = frames.get("4h")
+            if four_hour and four_hour.get("direction") == item.get("direction") and item.get("direction") in ("LONG", "SHORT"):
+                score += 10
+            vwap, price = item.get("indicators", {}).get("vwap20"), item.get("price")
+            if vwap is not None and price is not None and ((item.get("direction") == "LONG" and price > vwap) or (item.get("direction") == "SHORT" and price < vwap)):
+                score += 10
+            candle_open = item.get("candle_open")
+            if candle_open is not None and ((item.get("direction") == "LONG" and price > candle_open) or (item.get("direction") == "SHORT" and price < candle_open)):
+                score += 10
+            score = min(100, score)
+            # A single active strategy cannot earn a HIGH grade, regardless of secondary confirmations.
+            if enabled < 2:
+                score = min(score, 74)
+            item["signal_quality_score"] = score
+            item["signal_quality"] = "HIGH" if score >= 75 else "MEDIUM" if score >= 55 else "LOW"
+            item["signal_quality_note"] = "Confluence heuristic; neutral strategies count against consensus. Not a win probability."
+    return results
 
 
 def main():
@@ -766,7 +1180,7 @@ def main():
     os.makedirs(REPORT_DIR, exist_ok=True)
 
     print("=" * 68)
-    print("CRYPTO AI AGENT V5 | WEEX SPOT + USDT FUTURES")
+    print("CRYPTO AI AGENT V6 | WEEX SPOT + USDT FUTURES")
     print("=" * 68)
     print("Universe:", cfg["universe"].get("mode", "top_cmc"))
     print("Timeframes:", ", ".join(cfg["timeframes"]))
@@ -776,6 +1190,7 @@ def main():
     ))
 
     available, errors, results = {}, [], []
+    skipped_symbols = []
 
     for market in cfg["markets"]:
         try:
@@ -800,25 +1215,60 @@ def main():
         print(f"{market} matched assets: {len(matched.get(market, []))}")
 
     pause = max(0.0, float(cfg["scanner"].get("request_pause_seconds", 0.15)))
+    profiles = strategy_profiles(cfg)
     for market in cfg["markets"]:
         for symbol in matched.get(market, []):
+            raw_by_tf = {}
+            symbol_unavailable = False
             for timeframe in cfg["timeframes"]:
                 try:
-                    result = analyze_one(market, symbol, timeframe, cfg)
-                    results.append(result)
-                    print(
-                        f"{market:7} {symbol:12} {timeframe:4} "
-                        f"{result['signal']:9} price={result['price']}"
-                    )
+                    raw_by_tf[timeframe] = fetch_candles(market, symbol, timeframe, int(cfg["scanner"]["candle_limit"]), cfg)
+                except requests.HTTPError as exc:
+                    if is_unsupported_market_symbol_error(exc):
+                        skipped_symbols.append({
+                            "market": market,
+                            "symbol": symbol,
+                            "reason": "WEEX rejected candle-history request with HTTP 400; symbol is listed in market metadata but not queryable for this scan."
+                        })
+                        log.warning(f"Skipping unsupported {market} symbol {symbol}: WEEX candle endpoint returned HTTP 400.")
+                        symbol_unavailable = True
+                        break
+                    errors.append(f"{market} {symbol} {timeframe}: {exc}")
                 except Exception as exc:
-                    msg = f"{market} {symbol} {timeframe}: {exc}"
-                    errors.append(msg)
-                    print("ERROR:", msg)
+                    errors.append(f"{market} {symbol} {timeframe}: {exc}")
                 time.sleep(pause)
-
-    results = apply_multi_timeframe_filter(results, cfg)
+            if symbol_unavailable:
+                continue
+            try:
+                price_action_setup = price_action_strategy.evaluate_price_action_setup(
+                    raw_by_tf.get("15m", []),
+                    raw_by_tf.get("1h", []),
+                    raw_by_tf.get("5m", []),
+                    raw_by_tf.get("4h", []),
+                    cfg.get("price_action_strategy", {})
+                )
+            except Exception as exc:
+                price_action_setup = {
+                    "ready": False, "direction": "WAIT",
+                    "reason": f"price_action_engine_error: {exc}"
+                }
+            for profile_name, profile_cfg in profiles:
+                for timeframe, raw_data in raw_by_tf.items():
+                    try:
+                        result = analyze_one(market, symbol, timeframe, profile_cfg, raw_data=raw_data)
+                        result["profile"] = profile_name
+                        result["profile_label_fa"] = profile_cfg["profile"]["label_fa"]
+                        if timeframe == "15m":
+                            result["price_action_setup"] = price_action_setup
+                        results.append(result)
+                    except Exception as exc:
+                        errors.append(f"{market} {symbol} {timeframe} [{profile_name}]: {exc}")
+    for profile_name, profile_cfg in profiles:
+        apply_multi_timeframe_filter([r for r in results if r.get("profile") == profile_name], profile_cfg)
+    results = label_signal_quality(results)
     news_items = fetch_news(cfg)
-    telegram_status = send_telegram_alerts(results)
+    results = apply_news_risk_filter(results, news_items, cfg)
+    telegram_status = send_telegram_alerts(results, cfg)
 
     timestamp = datetime.now(timezone.utc)
     csv_path = export_csv(results, REPORT_DIR, timestamp)
@@ -830,17 +1280,23 @@ def main():
     ]
     buy_count = sum(item.get("signal") == "BUY" for item in entry_results)
     short_count = sum(item.get("signal") == "SHORT" for item in entry_results)
-    wait_count = sum(
-        item.get("signal") in ("WAIT", "EXIT_BIAS")
-        for item in entry_results
-    )
+    wait_count = sum(item.get("signal") in ("WAIT", "EXIT_BIAS") for item in entry_results)
+    profile_summary = {
+        name: {
+            "buy": sum(x.get("profile") == name and x.get("signal") == "BUY" for x in entry_results),
+            "short": sum(x.get("profile") == name and x.get("signal") == "SHORT" for x in entry_results),
+        }
+        for name in ("strict", "balanced", "opportunity", "regime_aware")
+    }
     context_count = sum(
         item.get("timeframe") in ("1h", "4h")
         for item in results
     )
 
     report = {
-        "version": "5.0",
+        "version": "6.1",
+        "signal_profiles": ["strict", "balanced", "opportunity", "regime_aware"],
+        "signal_quality_is_probability": False,
         "exchange": "WEEX",
         "generated_at": timestamp.isoformat(),
         "universe_mode": cfg["universe"].get("mode", "top_cmc"),
@@ -851,12 +1307,21 @@ def main():
         "timeframes": cfg["timeframes"],
         "successful_analyses": len(results),
         "failed_analyses": len(errors),
+        "skipped_unsupported_symbols": skipped_symbols,
         "results": results,
+        "news_risk_summary": {
+            "enabled": bool(cfg.get("news", {}).get("risk_filter_enabled", True)),
+            "window_hours": float(cfg.get("news", {}).get("risk_window_hours", 3)),
+            "signals_flagged": sum(1 for x in results if x.get("news_risk_flag")),
+            "note": "Only timestamped headlines inside the configured window can flag alerts; missing timestamps never trigger a block."
+        },
+        "news": news_items,
         "signal_summary": {
             "actionable_timeframes": ["15m", "5m"],
             "buy_entries": buy_count,
             "short_entries": short_count,
             "wait_or_exit_bias": wait_count,
+            "by_profile": profile_summary,
             "context_only_analyses": context_count
         },
         "news_headlines": news_items,
@@ -870,16 +1335,17 @@ def main():
         }
     }
 
-    filename = timestamp.strftime("weex_v5_market_%Y%m%d_%H%M%S.json")
+    filename = timestamp.strftime("weex_v6_market_%Y%m%d_%H%M%S.json")
     report_path = os.path.join(REPORT_DIR, filename)
     with open(report_path, "w", encoding="utf-8") as f:
         json.dump(report, f, indent=2, ensure_ascii=False)
 
     print("\n" + "=" * 68)
-    print("V5 SCAN COMPLETED")
+    print("V6 SCAN COMPLETED")
     print(f"Universe source: {UNIVERSE_SOURCE}")
     print(f"Successful analyses: {len(results)}")
     print(f"Failed analyses: {len(errors)}")
+    print(f"Skipped unsupported symbols: {len(skipped_symbols)}")
     print(f"Actionable BUY entries (15m/5m): {buy_count}")
     print(f"Actionable SHORT entries (15m/5m): {short_count}")
     print(f"WAIT / EXIT_BIAS entries (15m/5m): {wait_count}")

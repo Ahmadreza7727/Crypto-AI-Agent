@@ -32,7 +32,7 @@
     "4h"
   ],
   "scanner": {
-    "candle_limit": 100,
+    "candle_limit": 260,
     "min_strategy_votes": 2,
     "request_pause_seconds": 0.08
   },
@@ -40,7 +40,9 @@
     "ema_rsi_macd": {
       "enabled": true,
       "long_rsi_min": 52,
-      "short_rsi_max": 48
+      "short_rsi_max": 48,
+      "long_rsi_max": 68,
+      "short_rsi_min": 32
     },
     "breakout_volume": {
       "enabled": true,
@@ -56,17 +58,129 @@
     }
   },
   "risk": {
-    "capital_usdt": 250,
+    "capital_usdt": 100,
     "risk_per_trade_pct": 1,
     "atr_stop_multiplier": 1.5,
     "risk_reward_ratio": 2,
-    "planning_max_leverage": 1
+    "planning_max_leverage": 1,
+    "daily_loss_limit_pct": 3
   },
   "news": {
     "enabled": true,
     "rss_feeds": [
       "https://www.coindesk.com/arc/outboundfeeds/rss/",
       "https://cointelegraph.com/rss"
+    ],
+    "risk_filter_enabled": true,
+    "risk_window_hours": 3,
+    "risk_keywords": [
+      "fed",
+      "fomc",
+      "rate decision",
+      "interest rate",
+      "cpi",
+      "inflation",
+      "sec",
+      "regulation",
+      "lawsuit",
+      "hack",
+      "exploit",
+      "security breach",
+      "exchange outage",
+      "liquidation",
+      "bankruptcy",
+      "depeg",
+      "etf approval",
+      "etf rejection"
     ]
+  },
+  "backtest": {
+    "history_days": 180,
+    "symbols": [
+      "BTC",
+      "ETH",
+      "BNB",
+      "SOL",
+      "XRP",
+      "DOGE",
+      "ADA",
+      "LINK",
+      "AVAX",
+      "TRX"
+    ],
+    "markets": [
+      "SPOT",
+      "FUTURES"
+    ],
+    "fee_rate_pct": 0.06,
+    "slippage_pct": 0.02,
+    "max_holding_hours": 24,
+    "history_page_size": 1000,
+    "portfolio": {
+      "max_concurrent_positions": 3,
+      "max_open_risk_pct": 3,
+      "max_gross_exposure_pct": 100
+    }
+  },
+  "entry_filters": {
+    "require_vwap_alignment": true,
+    "require_candle_confirmation": true,
+    "block_if_4h_opposed": false
+  },
+  "telegram": {
+    "alert_profile": "regime_aware",
+    "minimum_signal_quality": "MEDIUM",
+    "paper_only": true,
+    "max_alerts_per_run": 10,
+    "max_signal_age_minutes": 5
+  },
+  "indicators": {
+    "enabled": true,
+    "trend_emas": [
+      20,
+      50,
+      100,
+      200
+    ],
+    "trend_smas": [
+      20,
+      50,
+      100,
+      200
+    ],
+    "momentum": [
+      "rsi_14",
+      "macd_12_26_9"
+    ],
+    "volatility": [
+      "atr_14",
+      "adx_14"
+    ],
+    "volume": [
+      "relative_volume_20",
+      "obv"
+    ],
+    "context": [
+      "vwap_20"
+    ],
+    "signal_role": "confirmation_only"
+  },
+  "price_action": {
+    "indicator_role": "confirmation_only"
+  },
+  "price_action_strategy": {
+    "swing_left": 3,
+    "swing_right": 3,
+    "retest_tolerance_atr": 0.3,
+    "break_max_age_bars": 12,
+    "order_block_lookback": 8,
+    "stop_buffer_atr": 0.15,
+    "risk_reward_ratio": 2,
+    "veto_opposed_4h": true,
+    "min_break_distance_atr": 0.1,
+    "min_break_body_ratio": 0.45,
+    "min_break_volume_ratio": 1.1,
+    "min_stop_atr": 0.35,
+    "max_stop_atr": 2.5
   }
 }

@@ -1,59 +1,103 @@
-# Crypto AI Agent V5
+# Crypto AI Agent V6
 
-A read-only crypto market scanner for **WEEX Spot** and **WEEX USDT Futures**. It produces analysis and risk plans; it never submits exchange orders.
+A read-only crypto market scanner for **WEEX Spot** and **WEEX USDT Futures**. It generates analysis and risk plans only; it never submits, cancels, or manages exchange orders.
 
-## What it does
+## Strategy and scanning
 
-- Scans the CoinMarketCap top-N universe, with CoinGecko fallback, or a custom symbol list.
-- Intersects ranked assets with markets actually listed by WEEX.
-- Calculates EMA20/EMA50, RSI, MACD, ATR, rolling VWAP, Bollinger Bands and volume averages.
-- Uses configurable EMA/RSI/MACD, volume-breakout, Bollinger/RSI and VWAP strategies.
-- Enforces multi-timeframe alignment: **1h is the directional filter, 15m is the primary entry timeframe, 5m entries must agree with both 1h and 15m, and 4h is context only**.
-- Creates ATR-based stop/target and position-size estimates using the configured capital and risk percentage.
-- Writes timestamped JSON and CSV reports; optional RSS headlines and Telegram alerts are supported.
-- Runs on GitHub Actions every 15 minutes on a best-effort basis and includes offline unit tests. GitHub may delay scheduled runs, so this is not a guaranteed real-time alerting service.
+- Scans the CoinMarketCap top-50 universe, with CoinGecko fallback, then intersects it with symbols actually listed on WEEX. A custom universe is also supported.
+- Uses four research profiles: strict, balanced, opportunity, and ADX/ATR regime-aware.
+- Multi-timeframe rules: **1h is the directional context, 15m is the primary entry, 5m is a secondary entry only when aligned with both 15m and 1h, and 4h is context-only**.
+- Indicators include EMA20/EMA50, RSI, MACD, ATR, ADX, rolling VWAP, Bollinger Bands and volume averages.
+- Builds ATR-based stop/target and size estimates using the configured risk budget.
+- RSS headlines are timestamped and recent high-impact keyword matches can suppress alerts. This is a heuristic filter, not an economic calendar or a substitute for manual review.
+- Signal quality is a confluence grade, **not a win probability**.
 
-## Important limitations
+## Current default risk settings
 
-This is decision support, not financial advice or a profit guarantee. Signals can be wrong. Backtest results from a simple indicator strategy would not prove future profitability; this release does not claim a validated portfolio backtest. News headlines are displayed as context and are **not** currently a machine-verified trade veto. WEEX endpoint schemas and symbol filters can change; confirm signals and exchange quantity/tick-size rules manually before any trade. Position sizing is an estimate and does not include fees, funding, slippage, liquidation, or exchange minimums.
+- Planning capital: **100 USDT**
+- Risk budget: **1% per trade**
+- Planning leverage cap: **1x**
+- Maximum simulated holding time: **24 hours**
+- Daily loss guard: **3% per independent symbol/market simulation** in the per-symbol backtest
 
-## Setup
+These are planning assumptions, not a guarantee of actual fills or losses.
 
-Python 3.11+ is recommended.
+## Telegram
+
+Repository Actions secrets are required:
+- `TELEGRAM_BOT_TOKEN`
+- `TELEGRAM_CHAT_ID`
+
+If either secret is missing, Telegram is disabled. Alerts are paper-only while the strategy has not passed profitability validation. Only fresh closed-candle signals are eligible; a short freshness window prevents the same signal from being re-sent on each five-minute scan. No orders are ever placed.
+
+## GitHub Actions
+
+- Scanner workflow: best-effort five-minute schedule.
+- Historical backtest: weekly schedule and pull-request validation.
+- GitHub scheduled workflows run from the default branch. Because PR #2 is intentionally kept open pending validation, the V6 recurring schedule is **not active on the default branch yet**. PR-triggered checks still run.
+- Workflow artifacts contain timestamped JSON and CSV reports.
+
+## Historical backtest
+
+Run manually:
+
+```bash
+python backtest.py --days 90 --symbols BTC ETH BNB SOL XRP DOGE ADA LINK AVAX TRX --markets SPOT FUTURES
+```
+
+The backtest:
+- Uses closed 15m signals aligned with the latest fully closed 1h context.
+- Enters at the next 15m open and holds for at most 24 hours.
+- Assumes stop-first if stop and target touch in the same candle.
+- Includes configurable per-side fees and slippage.
+- Includes historical WEEX futures funding at settlement timestamps.
+- Reports a chronological 70/30 in-sample/out-of-sample split.
+
+**Important limitation:** per-symbol/per-market aggregates are independent simulations, not a combined account portfolio. Correlated concurrent positions, liquidation/margin rules and mark-to-market portfolio drawdown are not fully modelled. The historical 15m backtest also does not validate the secondary 5m alert path. A positive historical result would not prove future profitability.
+
+The current research results have not demonstrated a stable positive out-of-sample edge. Keep alerts paper-only and do not use them as a basis for live trading.
+
+## Setup and tests
+
+Python 3.11+:
 
 ```bash
 python -m pip install -r requirements.txt
 python main.py
-```
-
-Edit `config.json` to choose:
-- `universe.mode`: `top_cmc` or `custom`
-- `universe.limit`: up to 250 ranked assets (WEEX availability may reduce the final count)
-- `universe.symbols`: custom base-asset symbols
-- `markets`, `timeframes`, enabled strategies and risk settings
-
-Defaults use 250 USDT capital and 1% risk per trade. These are planning inputs only.
-
-## Optional Telegram alerts
-
-Set repository Actions secrets (or local environment variables):
-- `TELEGRAM_BOT_TOKEN`
-- `TELEGRAM_CHAT_ID`
-
-Alerts are sent only for filtered 15m/5m signals. Without both values, Telegram is safely disabled.
-
-## Reports
-
-Reports are written to `reports/`:
-- `weex_v5_market_*.json`
-- `weex_v5_signals_*.csv`
-
-## Tests
-
-```bash
 python -m unittest discover -s tests -v
 ```
 
-## Safety
+No exchange API key is required. The user reviews the reports and, if ever appropriate, executes any trade manually.
 
-No API key or exchange account is required. No order placement, cancellation, leverage adjustment, or portfolio mutation is implemented. The user reviews the report and executes any trade manually.
+## Price-action engine (initial integration)
+
+The scanner now attaches an explainable `price_action` section to each timeframe analysis:
+
+- Closed-candle anatomy: doji, hammer-family candles, shooting-star-family candles, spinning tops, marubozu and bullish/bearish engulfing.
+- Confirmed swing highs/lows, basic HH/HL and LH/LL market structure, BOS/CHoCH candidates.
+- Candidate support/resistance levels, trendline fits and a third-touch proximity flag.
+- Fibonacci retracement levels (38.2%, 50%, 61.8%, 78.6%).
+- Heuristic range/spike regime and candidate triangle, channel/flag and head-and-shoulders formations.
+
+These are feature detections, **not yet an autonomous trade strategy**. Pattern names alone do not trigger trades. The initial version intentionally labels formations as candidates and requires later closed-candle confirmation. Order blocks, supply/demand zone validation, harmonic PRZ detection, channel scoring, neckline/breakout validation and price-action-driven backtesting remain subsequent implementation work. The existing indicator/profile signal engine has not yet been replaced; alerts remain paper-only.
+
+
+## Indicator confirmation suite
+
+The scanner now reports RSI(14), MACD(12,26,9) and histogram, EMA/SMA 20/50/100/200, ATR(14), ADX(14), rolling VWAP(20), relative volume(20), and OBV with its EMA trend. These are contextual confirmations, not independent entry triggers. The candle history default is 260 closed bars so the 200-period averages have sufficient data. The backtest and scanner must be evaluated before any indicator is promoted into the entry rules.
+
+
+### Indicator-filter out-of-sample sensitivity
+The historical backtest now records directional indicator confirmation on each simulated trade and runs a separate out-of-sample sensitivity table at minimum scores of 3/6, 4/6, and 5/6. These are diagnostic variants, not automatically enabled production filters. Compare trade count, net PnL after fees/slippage/funding, profit factor, and expectancy; do not select a threshold from the same holdout and call it validated. A promising threshold must be frozen and tested on a later untouched period and then forward-paper tested.
+
+
+## Price-action setup engine (research-only)
+
+A separate `price_action_setup` is now attached to each 15m scan result. Its first conservative setup is a closed-candle break, retest and rejection:
+- 15m swing-level break, followed by a retest and a directional rejection/engulfing candle.
+- 1h market structure must align; an opposing 4h structure can veto the setup.
+- If 5m history is available, the final closed 5m candle must confirm the same direction.
+- A candidate order-block zone is reported only as context; it is not treated as valid support/resistance by itself.
+- Entry, stop and target are reference estimates, not orders or guaranteed fills.
+
+This is an independent research output. It does **not** override existing BUY/SHORT/WAIT signals, is not yet validated by the historical backtester, and must not be used for live trading. The next validation task is to run the exact same setup function through historical replay with realistic costs before considering it as a decision engine.
