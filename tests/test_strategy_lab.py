@@ -22,7 +22,7 @@ class LiquiditySweepTests(unittest.TestCase):
     def test_long_sweep_reclaim_returns_structural_stop_and_target(self):
         rows = base_rows()
         # A confirmed prior swing low is near 97.2; sweep below it and reclaim.
-        level = 101.0
+        level = 100.5
         rows.append({
             "open": level - 0.1, "high": level + 1.0,
             "low": level - 0.5, "close": level + 0.7,
