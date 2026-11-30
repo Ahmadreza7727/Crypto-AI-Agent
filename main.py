@@ -10,7 +10,7 @@ import requests
 import pandas as pd
 
 # ============================================================
-# CRYPTO AI AGENT V5.0
+# CRYPTO AI AGENT V6.0
 # WEEX SPOT + USDT FUTURES | CMC TOP-N / COINGECKO FALLBACK
 # Multi-timeframe analysis only. NO live order execution.
 # ============================================================
@@ -25,7 +25,7 @@ CMC_URL = "https://pro-api.coinmarketcap.com/public-api/v3/cryptocurrency/listin
 COINGECKO_URL = "https://api.coingecko.com/api/v3/coins/markets"
 
 SESSION = requests.Session()
-SESSION.headers.update({"User-Agent": "Crypto-AI-Agent/5.0"})
+SESSION.headers.update({"User-Agent": "Crypto-AI-Agent/6.0"})
 UNIVERSE_SOURCE = "unknown"
 
 logging.basicConfig(level=logging.INFO, format="%(message)s")
@@ -797,7 +797,7 @@ def main():
     os.makedirs(REPORT_DIR, exist_ok=True)
 
     print("=" * 68)
-    print("CRYPTO AI AGENT V5 | WEEX SPOT + USDT FUTURES")
+    print("CRYPTO AI AGENT V6 | WEEX SPOT + USDT FUTURES")
     print("=" * 68)
     print("Universe:", cfg["universe"].get("mode", "top_cmc"))
     print("Timeframes:", ", ".join(cfg["timeframes"]))
@@ -907,7 +907,7 @@ def main():
         json.dump(report, f, indent=2, ensure_ascii=False)
 
     print("\n" + "=" * 68)
-    print("V5 SCAN COMPLETED")
+    print("V6 SCAN COMPLETED")
     print(f"Universe source: {UNIVERSE_SOURCE}")
     print(f"Successful analyses: {len(results)}")
     print(f"Failed analyses: {len(errors)}")
