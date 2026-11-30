@@ -62,7 +62,8 @@
     "risk_per_trade_pct": 1,
     "atr_stop_multiplier": 1.5,
     "risk_reward_ratio": 2,
-    "planning_max_leverage": 1
+    "planning_max_leverage": 1,
+    "daily_loss_limit_pct": 3
   },
   "news": {
     "enabled": true,
@@ -72,13 +73,18 @@
     ]
   },
   "backtest": {
-    "history_days": 30,
+    "history_days": 90,
     "symbols": [
       "BTC",
       "ETH",
       "BNB",
       "SOL",
-      "XRP"
+      "XRP",
+      "DOGE",
+      "ADA",
+      "LINK",
+      "AVAX",
+      "TRX"
     ],
     "markets": [
       "SPOT",
