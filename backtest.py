@@ -816,6 +816,13 @@ def simulate_portfolio(candidates, cfg):
             "quantity": round(quantity, 10),
             "actual_initial_risk_usdt": round(quantity * risk_per_unit, 8),
             "portfolio_notional_usdt": round(quantity * entry_price, 8),
+            "gross_pnl_usdt": scaled_trade.get("gross_pnl_usdt"),
+            "estimated_fees_usdt": scaled_trade.get("estimated_fees_usdt"),
+            "funding_fee_usdt": scaled_trade.get("funding_fee_usdt"),
+            "net_pnl_usdt": scaled_trade.get("net_pnl_usdt"),
+            "r_multiple": scaled_trade.get("r_multiple"),
+            "exit_reason": scaled_trade.get("exit_reason"),
+            "holding_hours": scaled_trade.get("holding_hours"),
         })
         max_open_positions_seen = max(max_open_positions_seen, len(open_positions))
         max_open_risk_usdt = max(
@@ -1102,7 +1109,9 @@ def run_backtest(cfg, symbols=None, markets=None, days=None):
             "profile", "market", "symbol", "direction", "signal_quality",
             "signal_quality_score", "entry_time", "exit_time", "accepted",
             "rejection_reason", "portfolio_scale", "quantity",
-            "actual_initial_risk_usdt", "portfolio_notional_usdt"
+            "actual_initial_risk_usdt", "portfolio_notional_usdt",
+            "gross_pnl_usdt", "estimated_fees_usdt", "funding_fee_usdt",
+            "net_pnl_usdt", "r_multiple", "exit_reason", "holding_hours"
         ]
         writer = csv.DictWriter(handle, fieldnames=portfolio_columns, extrasaction="ignore")
         writer.writeheader()
