@@ -461,8 +461,15 @@ def simulate_period(market, df15, df1h, df4h, cfg, start_index, end_index, fee_r
         )
         net_pnl = gross_pnl - fees - funding_fee
         hold_hours = max(0.25, (exit_index - entry_index + 1) * 0.25)
+        exit_day = df15.iloc[exit_index]["time"].date()
+        if exit_day != current_day:
+            current_day = exit_day
+            daily_realized_pnl = 0.0
+        daily_pnl_after_trade = daily_realized_pnl + net_pnl
+        signal_regime = classify_market_regime(signal_row, cfg)
         trades.append({
             "direction": entry_direction,
+            "market_regime": signal_regime,
             "signal_time": df15.iloc[i]["time"].isoformat(),
             "entry_time": df15.iloc[entry_index]["time"].isoformat(),
             "exit_time": df15.iloc[exit_index]["time"].isoformat(),
@@ -476,16 +483,13 @@ def simulate_period(market, df15, df1h, df4h, cfg, start_index, end_index, fee_r
             "estimated_fees_usdt": round(fees, 6),
             "funding_fee_usdt": round(funding_fee, 6),
             "net_pnl_usdt": round(net_pnl, 6),
-            "daily_realized_pnl_after_trade_usdt": round(daily_realized_pnl + net_pnl, 6),
+            "daily_realized_pnl_after_trade_usdt": round(daily_pnl_after_trade, 6),
+            "daily_loss_guard_triggered": daily_pnl_after_trade <= -daily_loss_limit,
             "r_multiple": round(net_pnl / actual_risk, 6),
             "exit_reason": exit_reason,
             "holding_hours": round(hold_hours, 3),
         })
-        exit_day = df15.iloc[exit_index]["time"].date()
-        if exit_day != current_day:
-            current_day = exit_day
-            daily_realized_pnl = 0.0
-        daily_realized_pnl += net_pnl
+        daily_realized_pnl = daily_pnl_after_trade
         if daily_realized_pnl <= -daily_loss_limit:
             daily_guard_triggers += 1
         i = exit_index + 1
@@ -645,7 +649,7 @@ def run_backtest(cfg, symbols=None, markets=None, days=None):
         "profile", "market", "symbol", "period", "direction", "signal_time", "entry_time",
         "exit_time", "entry_price", "exit_price", "stop_loss", "take_profit",
         "quantity", "actual_initial_risk_usdt", "gross_pnl_usdt",
-        "estimated_fees_usdt", "funding_fee_usdt", "net_pnl_usdt", "daily_realized_pnl_after_trade_usdt", "r_multiple",
+        "estimated_fees_usdt", "funding_fee_usdt", "net_pnl_usdt", "daily_realized_pnl_after_trade_usdt", "daily_loss_guard_triggered", "market_regime", "r_multiple",
         "exit_reason", "holding_hours"
     ]
     with open(csv_path, "w", newline="", encoding="utf-8-sig") as handle:
