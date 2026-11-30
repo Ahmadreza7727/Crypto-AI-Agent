@@ -610,6 +610,16 @@ def apply_multi_timeframe_filter(results, cfg):
     for key, frames in by_key.items():
         one_hour = frames.get("1h")
         fifteen = frames.get("15m")
+
+        # The 1h chart defines direction; it is context, never an entry trigger.
+        if one_hour:
+            one_hour["context_only"] = True
+            one_hour["signal"] = "CONTEXT_ONLY"
+            one_hour["trade_plan"] = build_trade_plan(
+                "WAIT", one_hour["market"], one_hour["price"],
+                one_hour["indicators"]["atr"], cfg
+            )
+
         for tf in ("15m", "5m"):
             item = frames.get(tf)
             if not item or item.get("direction") == "WAIT":
@@ -812,6 +822,23 @@ def main():
 
     timestamp = datetime.now(timezone.utc)
     csv_path = export_csv(results, REPORT_DIR, timestamp)
+
+    # Only 15m/5m signals are actionable entries. 1h and 4h are context.
+    entry_results = [
+        item for item in results
+        if item.get("timeframe") in ("15m", "5m")
+    ]
+    buy_count = sum(item.get("signal") == "BUY" for item in entry_results)
+    short_count = sum(item.get("signal") == "SHORT" for item in entry_results)
+    wait_count = sum(
+        item.get("signal") in ("WAIT", "EXIT_BIAS")
+        for item in entry_results
+    )
+    context_count = sum(
+        item.get("timeframe") in ("1h", "4h")
+        for item in results
+    )
+
     report = {
         "version": "5.0",
         "exchange": "WEEX",
@@ -825,6 +852,13 @@ def main():
         "successful_analyses": len(results),
         "failed_analyses": len(errors),
         "results": results,
+        "signal_summary": {
+            "actionable_timeframes": ["15m", "5m"],
+            "buy_entries": buy_count,
+            "short_entries": short_count,
+            "wait_or_exit_bias": wait_count,
+            "context_only_analyses": context_count
+        },
         "news_headlines": news_items,
         "telegram": telegram_status,
         "csv_report": csv_path,
@@ -841,18 +875,15 @@ def main():
     with open(report_path, "w", encoding="utf-8") as f:
         json.dump(report, f, indent=2, ensure_ascii=False)
 
-    buy_count = sum(x["signal"] == "BUY" for x in results)
-    short_count = sum(x["signal"] == "SHORT" for x in results)
-    wait_count = sum(x["signal"] in ("WAIT", "EXIT_BIAS") for x in results)
-
     print("\n" + "=" * 68)
     print("V5 SCAN COMPLETED")
     print(f"Universe source: {UNIVERSE_SOURCE}")
     print(f"Successful analyses: {len(results)}")
     print(f"Failed analyses: {len(errors)}")
-    print(f"BUY setups: {buy_count}")
-    print(f"SHORT setups: {short_count}")
-    print(f"WAIT / EXIT_BIAS: {wait_count}")
+    print(f"Actionable BUY entries (15m/5m): {buy_count}")
+    print(f"Actionable SHORT entries (15m/5m): {short_count}")
+    print(f"WAIT / EXIT_BIAS entries (15m/5m): {wait_count}")
+    print(f"Context-only analyses (1h/4h): {context_count}")
     print(f"JSON report: {report_path}")
     print(f"CSV report: {csv_path}")
     print(f"News headlines: {len(news_items)}")
