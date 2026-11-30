@@ -4,13 +4,15 @@ from strategy_lab import evaluate_liquidity_sweep
 
 
 def base_rows(n=50):
+    closes = [100,101,103,102,100,98,99,101,104,102,100,97,99,101,103,
+              100,98,96,98,101,104,102,100,97,99,102,105,103,101,98,
+              100,103,106,104,102,99,101,104,107,105,103,100,102,105,
+              108,106,104,101,103,106]
     rows = []
-    for i in range(n):
-        # Repeated, bounded swings create confirmed highs and lows.
-        close = 100 + (2 if i % 8 in (2, 3) else -2 if i % 8 in (6, 7) else 0)
+    for close in closes[:n]:
         rows.append({
-            "open": close - 0.15, "high": close + 0.8,
-            "low": close - 0.8, "close": close,
+            "open": close - 0.15, "high": close + 0.5,
+            "low": close - 0.5, "close": close,
             "volume": 1000, "ATR": 1.0,
         })
     return rows
@@ -20,7 +22,7 @@ class LiquiditySweepTests(unittest.TestCase):
     def test_long_sweep_reclaim_returns_structural_stop_and_target(self):
         rows = base_rows()
         # A confirmed prior swing low is near 97.2; sweep below it and reclaim.
-        level = min(row["low"] for row in rows[-12:-3])
+        level = 99.5
         rows.append({
             "open": level - 0.1, "high": level + 1.0,
             "low": level - 0.5, "close": level + 0.7,
@@ -36,7 +38,7 @@ class LiquiditySweepTests(unittest.TestCase):
 
     def test_short_sweep_reclaim(self):
         rows = base_rows()
-        level = max(row["high"] for row in rows[-12:-3])
+        level = 108.5
         rows.append({
             "open": level + 0.1, "high": level + 0.5,
             "low": level - 1.0, "close": level - 0.7,
