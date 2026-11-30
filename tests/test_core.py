@@ -243,14 +243,24 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(main.select_telegram_alerts([item], cfg, now=now), [])
 
 
-    def test_http_400_candle_symbol_is_recorded_as_skipped_not_retried_as_analysis_error(self):
+    def test_http_400_candle_symbol_is_classified_as_unsupported(self):
         class FakeResponse:
             status_code = 400
 
         error = main.requests.HTTPError("bad symbol")
         error.response = FakeResponse()
-        self.assertEqual(error.response.status_code, 400)
-        self.assertIsInstance(error, main.requests.HTTPError)
+        self.assertTrue(main.is_unsupported_market_symbol_error(error))
+
+    def test_http_500_is_not_classified_as_unsupported_symbol(self):
+        class FakeResponse:
+            status_code = 500
+
+        error = main.requests.HTTPError("server error")
+        error.response = FakeResponse()
+        self.assertFalse(main.is_unsupported_market_symbol_error(error))
+
+    def test_non_http_error_is_not_classified_as_unsupported_symbol(self):
+        self.assertFalse(main.is_unsupported_market_symbol_error(ValueError("bad data")))
 
 
 if __name__ == "__main__":
