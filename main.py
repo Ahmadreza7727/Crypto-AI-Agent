@@ -568,6 +568,14 @@ def classify_regime(row, routing):
         return "ranging"
     return "transitional"
 
+def required_strategy_votes(cfg, enabled_vote_count):
+    """Require configured consensus, but never demand more votes than routing enabled."""
+    enabled = max(0, int(enabled_vote_count))
+    configured = max(1, int(cfg.get("scanner", {}).get("min_strategy_votes", 1)))
+    if cfg.get("profile", {}).get("id") == "regime_aware":
+        return min(configured, enabled) if enabled else 1
+    return configured
+
 
 def analyze_one(market, symbol, timeframe, cfg, raw_data=None):
     raw = raw_data if raw_data is not None else fetch_candles(
@@ -599,7 +607,7 @@ def analyze_one(market, symbol, timeframe, cfg, raw_data=None):
                     "macd_signal": round(float(row["MACD_SIGNAL"]), 10), "atr": round(atr, 10),
                     "adx": round(float(row["ADX"]), 2),
                     "vwap20": round(float(row["VWAP20"]), 10) if pd.notna(row["VWAP20"]) else None},
-                "strategy_votes": {"bullish": 0, "bearish": 0, "enabled": 0, "minimum_required": 1},
+                "strategy_votes": {"bullish": 0, "bearish": 0, "enabled": 0, "minimum_required": 0},
                 "direction": "WAIT", "signal": "WAIT",
                 "trade_plan": build_trade_plan("WAIT", market, price, atr, cfg),
                 "strategy_details": [], "reason": f"Regime filter: {regime}; no entry",
@@ -633,7 +641,7 @@ def analyze_one(market, symbol, timeframe, cfg, raw_data=None):
 
     bullish = sum(v > 0 for v in votes)
     bearish = sum(v < 0 for v in votes)
-    min_votes = max(1, int(cfg["scanner"].get("min_strategy_votes", 1)))
+    min_votes = required_strategy_votes(cfg, len(votes))
 
     if bullish >= min_votes and bullish > bearish:
         direction = "LONG"
@@ -1036,9 +1044,9 @@ def strategy_profiles(base_cfg):
             cfg["strategies"]["ema_rsi_macd"].update({"long_rsi_min": 48, "long_rsi_max": 72, "short_rsi_min": 28, "short_rsi_max": 52})
             cfg["strategies"]["breakout_volume"]["volume_multiplier"] = 1.2
         if name == "regime_aware":
-            # Only trade clear trends where BOTH independent configured strategies agree.
-            # Ranging/transitional regimes currently lack a separately validated edge,
-            # so regime routing intentionally returns WAIT there rather than forcing a trade.
+            # Require two votes when two regime-appropriate strategies are active.
+            # Ranging/transitional routing may activate one strategy; it can signal,
+            # but signal-quality grading caps single-strategy setups below HIGH.
             cfg["scanner"]["min_strategy_votes"] = 2
             cfg["regime_routing"] = {"enabled": True, "adx_range_max": 18, "adx_trend_min": 25, "max_atr_pct": 2.5}
             cfg["entry_filters"] = {"require_vwap_alignment": True, "require_candle_confirmation": True, "block_if_4h_opposed": True}
