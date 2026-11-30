@@ -269,5 +269,13 @@ class CoreTests(unittest.TestCase):
         self.assertGreater(backtest.portfolio_quantity_for_limits(1, 10, 100, 100), 0.0)
 
 
+    def test_regime_aware_profile_requires_two_votes_and_full_confirmation(self):
+        profiles = dict(main.strategy_profiles(main.load_config()))
+        cfg = profiles["regime_aware"]
+        self.assertEqual(cfg["scanner"]["min_strategy_votes"], 2)
+        self.assertTrue(cfg["entry_filters"]["require_vwap_alignment"])
+        self.assertTrue(cfg["entry_filters"]["require_candle_confirmation"])
+        self.assertTrue(cfg["entry_filters"]["block_if_4h_opposed"])
+
 if __name__ == "__main__":
     unittest.main()
