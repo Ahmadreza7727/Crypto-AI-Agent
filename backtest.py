@@ -118,6 +118,91 @@ def map_closed_hour_index(hour_open_ms, fifteen_open_ms, fifteen_index):
     )
 
 
+def diagnose_period(market, df15, df1h, df4h, cfg, start_index, end_index):
+    """Count candidate signals after each gate without placing simulated trades."""
+    counts = {
+        "bars_checked": 0,
+        "15m_long": 0,
+        "15m_short": 0,
+        "1h_long": 0,
+        "1h_short": 0,
+        "aligned_15m_1h": 0,
+        "after_spot_direction_rule": 0,
+        "after_4h_filter": 0,
+        "after_vwap_filter": 0,
+        "after_candle_filter": 0,
+        "valid_atr_and_entry": 0,
+    }
+    times15 = (df15["time"].astype("int64") // 1_000_000).tolist()
+    times1h = (df1h["time"].astype("int64") // 1_000_000).tolist()
+    times4h = (df4h["time"].astype("int64") // 1_000_000).tolist()
+    filters = cfg.get("entry_filters", {})
+    block_if_4h_opposed = bool(filters.get("block_if_4h_opposed", False))
+    require_vwap = bool(filters.get("require_vwap_alignment", False))
+    require_candle = bool(filters.get("require_candle_confirmation", False))
+    stop_at = min(int(end_index), len(df15))
+
+    for i in range(max(60, int(start_index)), stop_at - 1):
+        counts["bars_checked"] += 1
+        hour_index = map_closed_context_index(times1h, times15, i, 3_600_000)
+        if hour_index < 60:
+            continue
+        hour_direction = direction_at(df1h, hour_index, cfg)
+        entry_direction = direction_at(df15, i, cfg)
+        if entry_direction == "LONG":
+            counts["15m_long"] += 1
+        elif entry_direction == "SHORT":
+            counts["15m_short"] += 1
+        if hour_direction == "LONG":
+            counts["1h_long"] += 1
+        elif hour_direction == "SHORT":
+            counts["1h_short"] += 1
+        if entry_direction not in ("LONG", "SHORT") or entry_direction != hour_direction:
+            continue
+        counts["aligned_15m_1h"] += 1
+        if market == "SPOT" and entry_direction == "SHORT":
+            continue
+        counts["after_spot_direction_rule"] += 1
+
+        signal_row = df15.iloc[i]
+        if block_if_4h_opposed:
+            four_hour_index = map_closed_context_index(times4h, times15, i, 14_400_000)
+            if four_hour_index >= 60:
+                four_hour_direction = direction_at(df4h, four_hour_index, cfg)
+                if four_hour_direction in ("LONG", "SHORT") and four_hour_direction != entry_direction:
+                    continue
+        counts["after_4h_filter"] += 1
+
+        if require_vwap:
+            vwap = signal_row["VWAP20"]
+            close = float(signal_row["close"])
+            if pd.isna(vwap) or (
+                entry_direction == "LONG" and close <= float(vwap)
+            ) or (
+                entry_direction == "SHORT" and close >= float(vwap)
+            ):
+                continue
+        counts["after_vwap_filter"] += 1
+
+        if require_candle:
+            candle_open = float(signal_row["open"])
+            candle_close = float(signal_row["close"])
+            if (
+                entry_direction == "LONG" and candle_close <= candle_open
+            ) or (
+                entry_direction == "SHORT" and candle_close >= candle_open
+            ):
+                continue
+        counts["after_candle_filter"] += 1
+
+        atr = float(signal_row["ATR"])
+        next_open = float(df15.iloc[i + 1]["open"])
+        if pd.notna(atr) and atr > 0 and next_open > 0:
+            counts["valid_atr_and_entry"] += 1
+
+    return counts
+
+
 def resolve_bar_exit(direction, high, low, stop, target):
     """Conservative intrabar fill: stop wins if stop and target both touch."""
     if direction == "LONG":
@@ -370,6 +455,12 @@ def run_backtest(cfg, symbols=None, markets=None, days=None):
                 test_trades = simulate_period(
                     market, df15, df1h, df4h, cfg, split, len(df15), fee_rate_pct, slippage_pct
                 )
+                in_sample_diagnostics = diagnose_period(
+                    market, df15, df1h, df4h, cfg, 60, split
+                )
+                out_of_sample_diagnostics = diagnose_period(
+                    market, df15, df1h, df4h, cfg, split, len(df15)
+                )
                 reports.append({
                     "market": market,
                     "symbol": f"{symbol}/USDT",
@@ -377,6 +468,8 @@ def run_backtest(cfg, symbols=None, markets=None, days=None):
                     "candles_1h": len(df1h),
                     "in_sample": summarize_trades(in_sample_trades),
                     "out_of_sample": summarize_trades(test_trades),
+                    "in_sample_diagnostics": in_sample_diagnostics,
+                    "out_of_sample_diagnostics": out_of_sample_diagnostics,
                     "in_sample_trades": in_sample_trades,
                     "out_of_sample_trades": test_trades,
                 })
@@ -387,7 +480,7 @@ def run_backtest(cfg, symbols=None, markets=None, days=None):
     out_dir = os.path.join(agent.REPORT_DIR, "backtest")
     os.makedirs(out_dir, exist_ok=True)
     report = {
-        "version": "1.0",
+        "version": "1.1",
         "generated_at": timestamp.isoformat(),
         "method": "15m entries aligned with the latest fully closed 1h/4h context at the 15m close plus VWAP and candle confirmation; next-15m-open entry",
         "markets": markets,
