@@ -571,10 +571,22 @@ def analyze_one(market, symbol, timeframe, cfg, raw_data=None):
     regime = classify_regime(row, cfg.get("regime_routing", {}))
     if cfg.get("profile", {}).get("id") == "regime_aware":
         if regime in ("high_volatility", "unknown"):
+            price, atr = float(row["close"]), float(row["ATR"])
             return {
-                "market": market, "symbol": symbol, "timeframe": timeframe,
-                "direction": "WAIT", "reason": f"Regime filter: {regime}; no entry",
-                "market_regime": regime, "strategy_votes": {"bullish": 0, "bearish": 0, "enabled": 0}
+                "exchange": "WEEX", "market": market, "symbol": f"{symbol}/USDT",
+                "timeframe": timeframe, "market_regime": regime,
+                "price": round(price, 10), "candle_open": round(float(row["open"]), 10),
+                "candle_time": row["time"].isoformat(),
+                "indicators": {"rsi": round(float(row["RSI"]), 2), "ema20": round(float(row["EMA20"]), 10),
+                    "ema50": round(float(row["EMA50"]), 10), "macd": round(float(row["MACD"]), 10),
+                    "macd_signal": round(float(row["MACD_SIGNAL"]), 10), "atr": round(atr, 10),
+                    "adx": round(float(row["ADX"]), 2),
+                    "vwap20": round(float(row["VWAP20"]), 10) if pd.notna(row["VWAP20"]) else None},
+                "strategy_votes": {"bullish": 0, "bearish": 0, "enabled": 0, "minimum_required": 1},
+                "direction": "WAIT", "signal": "WAIT",
+                "trade_plan": build_trade_plan("WAIT", market, price, atr, cfg),
+                "strategy_details": [], "reason": f"Regime filter: {regime}; no entry",
+                "note": "Analysis only. No live order is sent."
             }
         import copy
         strategy_cfg = copy.deepcopy(strategy_cfg)
