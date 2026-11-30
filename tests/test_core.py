@@ -149,5 +149,45 @@ class CoreTests(unittest.TestCase):
             self.assertFalse(results[0]["news_risk_flag"])
 
 
+    def test_news_risk_filter_matches_single_word_keywords_at_word_boundaries(self):
+        from datetime import datetime, timezone
+        now = datetime(2026, 11, 30, 12, 0, tzinfo=timezone.utc)
+        results = [{"timeframe": "15m", "signal": "BUY"}]
+        news = [{"title": "Major exchange hack reported", "published_at": "2026-11-30T11:00:00+00:00"}]
+        main.apply_news_risk_filter(results, news, {"news": {"risk_window_hours": 3}}, now)
+        self.assertTrue(results[0]["news_risk_flag"])
+
+        results = [{"timeframe": "15m", "signal": "BUY"}]
+        news = [{"title": "Hacker community publishes a guide", "published_at": "2026-11-30T11:00:00+00:00"}]
+        main.apply_news_risk_filter(results, news, {"news": {"risk_window_hours": 3}}, now)
+        self.assertFalse(results[0]["news_risk_flag"])
+
+    def test_telegram_alerts_use_one_profile_quality_gate_and_deduplicate(self):
+        cfg = {
+            "telegram": {
+                "alert_profile": "regime_aware",
+                "minimum_signal_quality": "MEDIUM",
+                "paper_only": True,
+                "max_alerts_per_run": 10,
+            }
+        }
+        def item(profile, symbol, quality="MEDIUM", signal="BUY"):
+            return {
+                "profile": profile, "market": "FUTURES", "symbol": symbol,
+                "timeframe": "15m", "signal": signal, "signal_quality": quality,
+                "news_risk_flag": False, "trade_plan": {"entry": 100},
+            }
+        rows = [
+            item("balanced", "BTC/USDT"),
+            item("regime_aware", "BTC/USDT", "LOW"),
+            item("regime_aware", "ETH/USDT", "MEDIUM"),
+            item("regime_aware", "ETH/USDT", "MEDIUM"),
+            item("regime_aware", "SOL/USDT", "HIGH", "SHORT"),
+        ]
+        selected = main.select_telegram_alerts(rows, cfg)
+        self.assertEqual([(x["symbol"], x["signal"]) for x in selected],
+                         [("ETH/USDT", "BUY"), ("SOL/USDT", "SHORT")])
+
+
 if __name__ == "__main__":
     unittest.main()
