@@ -182,5 +182,100 @@ class BacktestCoreTests(unittest.TestCase):
         self.assertIn("not combined portfolio", aggregate["scope"])
 
 
+    def test_signal_quality_matches_live_confluence_formula(self):
+        from unittest.mock import patch
+        cfg = {
+            "strategies": {
+                "ema_rsi_macd": {"enabled": True},
+                "breakout_volume": {"enabled": True},
+            },
+            "regime_routing": {"enabled": False},
+        }
+        row = {"close": 110.0, "open": 100.0, "VWAP20": 100.0, "ATR": 1.0, "ADX": 30.0}
+        previous = dict(row)
+        with patch.object(backtest.agent, "strategy_vote", return_value=(1, "long")):
+            quality = backtest.signal_quality_at(row, previous, cfg, "LONG", "LONG", "LONG")
+        self.assertEqual(quality["score"], 90)
+        self.assertEqual(quality["grade"], "HIGH")
+        self.assertEqual(quality["enabled"], 2)
+
+    def test_single_enabled_strategy_is_capped_below_high_quality(self):
+        from unittest.mock import patch
+        cfg = {
+            "strategies": {"ema_rsi_macd": {"enabled": True}},
+            "regime_routing": {"enabled": False},
+        }
+        row = {"close": 110.0, "open": 100.0, "VWAP20": 100.0, "ATR": 1.0, "ADX": 30.0}
+        with patch.object(backtest.agent, "strategy_vote", return_value=(1, "long")):
+            quality = backtest.signal_quality_at(row, row, cfg, "LONG", "LONG", "LONG")
+        self.assertEqual(quality["score"], 74)
+        self.assertEqual(quality["grade"], "MEDIUM")
+
+    def test_portfolio_simulator_enforces_same_asset_and_concurrent_position_caps(self):
+        cfg = {
+            "risk": {
+                "capital_usdt": 100, "risk_per_trade_pct": 1,
+                "daily_loss_limit_pct": 3, "planning_max_leverage": 1,
+            },
+            "backtest": {"portfolio": {
+                "max_concurrent_positions": 3,
+                "max_open_risk_pct": 3,
+                "max_gross_exposure_pct": 100,
+            }},
+        }
+        def trade(symbol, market, entry, exit, pnl=0.5):
+            return {
+                "profile": "regime_aware", "symbol": symbol, "market": market,
+                "direction": "LONG", "signal_quality": "MEDIUM", "signal_quality_score": 60,
+                "entry_time": entry, "exit_time": exit, "entry_price": 20.0,
+                "exit_price": 20.5, "quantity": 1.0, "actual_initial_risk_usdt": 1.0,
+                "gross_pnl_usdt": pnl + 0.2, "estimated_fees_usdt": 0.2,
+                "funding_fee_usdt": 0.0, "net_pnl_usdt": pnl,
+                "r_multiple": pnl, "exit_reason": "TARGET", "holding_hours": 1.0,
+            }
+        rows = [
+            trade("BTC/USDT", "SPOT", "2026-01-01T09:00:00+00:00", "2026-01-01T10:00:00+00:00"),
+            trade("BTC/USDT", "FUTURES", "2026-01-01T09:05:00+00:00", "2026-01-01T10:00:00+00:00"),
+            trade("ETH/USDT", "SPOT", "2026-01-01T09:05:00+00:00", "2026-01-01T10:00:00+00:00"),
+            trade("SOL/USDT", "SPOT", "2026-01-01T09:05:00+00:00", "2026-01-01T10:00:00+00:00"),
+            trade("BNB/USDT", "SPOT", "2026-01-01T09:05:00+00:00", "2026-01-01T10:00:00+00:00"),
+        ]
+        result = backtest.simulate_portfolio(rows, cfg)
+        self.assertEqual(result["metrics"]["accepted_trades"], 3)
+        self.assertEqual(result["metrics"]["skipped"]["same_asset_already_open"], 1)
+        self.assertEqual(result["metrics"]["skipped"]["max_concurrent_positions"], 1)
+        self.assertEqual(result["metrics"]["max_concurrent_positions_seen"], 3)
+
+    def test_portfolio_simulator_applies_shared_daily_loss_limit(self):
+        cfg = {
+            "risk": {
+                "capital_usdt": 100, "risk_per_trade_pct": 1,
+                "daily_loss_limit_pct": 3, "planning_max_leverage": 1,
+            },
+            "backtest": {"portfolio": {
+                "max_concurrent_positions": 3,
+                "max_open_risk_pct": 3,
+                "max_gross_exposure_pct": 100,
+            }},
+        }
+        rows = []
+        for hour in range(9, 13):
+            rows.append({
+                "profile": "regime_aware", "symbol": f"COIN{hour}/USDT", "market": "FUTURES",
+                "direction": "SHORT", "signal_quality": "MEDIUM", "signal_quality_score": 60,
+                "entry_time": f"2026-01-01T{hour:02d}:00:00+00:00",
+                "exit_time": f"2026-01-01T{hour:02d}:30:00+00:00",
+                "entry_price": 20.0, "exit_price": 21.0, "quantity": 1.0,
+                "actual_initial_risk_usdt": 1.0, "gross_pnl_usdt": -1.4,
+                "estimated_fees_usdt": 0.2, "funding_fee_usdt": 0.0,
+                "net_pnl_usdt": -1.2, "r_multiple": -1.2,
+                "exit_reason": "STOP", "holding_hours": 0.5,
+            })
+        result = backtest.simulate_portfolio(rows, cfg)
+        self.assertEqual(result["metrics"]["accepted_trades"], 3)
+        self.assertEqual(result["metrics"]["skipped"]["daily_loss_limit"], 1)
+        self.assertLess(result["metrics"]["ending_equity_usdt"], 100)
+
+
 if __name__ == "__main__":
     unittest.main()
