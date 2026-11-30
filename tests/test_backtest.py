@@ -79,5 +79,44 @@ class BacktestCoreTests(unittest.TestCase):
         )
 
 
+    def test_one_of_two_strategy_votes_cannot_be_high_quality(self):
+        import main
+        results = [
+            {
+                "profile": "balanced", "market": "FUTURES", "symbol": "BTC/USDT",
+                "timeframe": "15m", "direction": "LONG", "price": 101,
+                "candle_open": 100, "indicators": {"vwap20": 99},
+                "strategy_votes": {"bullish": 1, "bearish": 0, "enabled": 2}
+            },
+            {"profile": "balanced", "market": "FUTURES", "symbol": "BTC/USDT",
+             "timeframe": "1h", "direction": "LONG"},
+            {"profile": "balanced", "market": "FUTURES", "symbol": "BTC/USDT",
+             "timeframe": "4h", "direction": "LONG"}
+        ]
+        main.label_signal_quality(results)
+        entry = next(x for x in results if x["timeframe"] == "15m")
+        self.assertEqual(entry["signal_quality_score"], 70)
+        self.assertEqual(entry["signal_quality"], "MEDIUM")
+
+    def test_two_agreeing_strategy_votes_can_reach_high_quality(self):
+        import main
+        results = [
+            {
+                "profile": "strict", "market": "FUTURES", "symbol": "BTC/USDT",
+                "timeframe": "15m", "direction": "LONG", "price": 101,
+                "candle_open": 100, "indicators": {"vwap20": 99},
+                "strategy_votes": {"bullish": 2, "bearish": 0, "enabled": 2}
+            },
+            {"profile": "strict", "market": "FUTURES", "symbol": "BTC/USDT",
+             "timeframe": "1h", "direction": "LONG"},
+            {"profile": "strict", "market": "FUTURES", "symbol": "BTC/USDT",
+             "timeframe": "4h", "direction": "LONG"}
+        ]
+        main.label_signal_quality(results)
+        entry = next(x for x in results if x["timeframe"] == "15m")
+        self.assertEqual(entry["signal_quality_score"], 90)
+        self.assertEqual(entry["signal_quality"], "HIGH")
+
+
 if __name__ == "__main__":
     unittest.main()
