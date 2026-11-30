@@ -117,6 +117,33 @@ class BacktestCoreTests(unittest.TestCase):
         self.assertEqual(entry["signal_quality_score"], 90)
         self.assertEqual(entry["signal_quality"], "HIGH")
 
+    def test_positive_funding_is_paid_by_longs_and_received_by_shorts(self):
+        rates = [{"funding_time_ms": 200, "funding_rate": 0.001, "mark_price": 1000}]
+        long_cost = backtest.funding_cost_for_trade("LONG", 2, 100, 300, rates)
+        short_cost = backtest.funding_cost_for_trade("SHORT", 2, 100, 300, rates)
+        self.assertAlmostEqual(long_cost, 2.0)
+        self.assertAlmostEqual(short_cost, -2.0)
+
+    def test_negative_funding_is_received_by_longs_and_paid_by_shorts(self):
+        rates = [{"funding_time_ms": 200, "funding_rate": -0.001, "mark_price": 1000}]
+        self.assertAlmostEqual(
+            backtest.funding_cost_for_trade("LONG", 2, 100, 300, rates), -2.0
+        )
+        self.assertAlmostEqual(
+            backtest.funding_cost_for_trade("SHORT", 2, 100, 300, rates), 2.0
+        )
+
+    def test_funding_only_applies_at_settlement_while_position_is_open(self):
+        rates = [
+            {"funding_time_ms": 100, "funding_rate": 0.001, "mark_price": 1000},
+            {"funding_time_ms": 200, "funding_rate": 0.001, "mark_price": 1000},
+            {"funding_time_ms": 300, "funding_rate": 0.001, "mark_price": 1000},
+        ]
+        # Entry boundary is excluded; exit boundary is included.
+        self.assertAlmostEqual(
+            backtest.funding_cost_for_trade("LONG", 1, 100, 300, rates), 2.0
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
