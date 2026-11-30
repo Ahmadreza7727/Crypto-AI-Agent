@@ -10,7 +10,7 @@ import requests
 import pandas as pd
 
 # ============================================================
-# CRYPTO AI AGENT V4.1
+# CRYPTO AI AGENT V5.0
 # WEEX SPOT + USDT FUTURES | CMC TOP-N / COINGECKO FALLBACK
 # Multi-timeframe analysis only. NO live order execution.
 # ============================================================
