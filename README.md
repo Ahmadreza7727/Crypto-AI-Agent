@@ -85,3 +85,7 @@ These are feature detections, **not yet an autonomous trade strategy**. Pattern 
 ## Indicator confirmation suite
 
 The scanner now reports RSI(14), MACD(12,26,9) and histogram, EMA/SMA 20/50/100/200, ATR(14), ADX(14), rolling VWAP(20), relative volume(20), and OBV with its EMA trend. These are contextual confirmations, not independent entry triggers. The candle history default is 260 closed bars so the 200-period averages have sufficient data. The backtest and scanner must be evaluated before any indicator is promoted into the entry rules.
+
+
+### Indicator-filter out-of-sample sensitivity
+The historical backtest now records directional indicator confirmation on each simulated trade and runs a separate out-of-sample sensitivity table at minimum scores of 3/6, 4/6, and 5/6. These are diagnostic variants, not automatically enabled production filters. Compare trade count, net PnL after fees/slippage/funding, profit factor, and expectancy; do not select a threshold from the same holdout and call it validated. A promising threshold must be frozen and tested on a later untouched period and then forward-paper tested.
