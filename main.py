@@ -819,7 +819,7 @@ def apply_news_risk_filter(results, news_items, cfg, now=None):
         title = str(item.get("title", ""))
         title_lower = title.lower()
         matched = [word for word in keywords if (
-            word in title_lower if " " in word else re.search(r"\\b" + re.escape(word) + r"\\b", title_lower)
+            word in title_lower if " " in word else re.search(r"\b" + re.escape(word) + r"\b", title_lower)
         )]
         if 0 <= age_hours <= window and matched:
             recent_risk.append({"title": title, "published_at": stamp.isoformat(), "matched_keywords": matched})
@@ -898,29 +898,63 @@ def export_csv(results, report_dir, timestamp):
     return path
 
 
-def send_telegram_alerts(results):
-    """Send only filtered 15m/5m signals. Missing credentials safely disables alerts."""
+def select_telegram_alerts(results, cfg):
+    """Select one configured research profile and deduplicate its actionable alerts."""
+    alert_cfg = cfg.get("telegram", {})
+    selected_profile = str(alert_cfg.get("alert_profile", "regime_aware"))
+    minimum_quality = str(alert_cfg.get("minimum_signal_quality", "MEDIUM")).upper()
+    quality_rank = {"LOW": 1, "MEDIUM": 2, "HIGH": 3}
+    minimum_rank = quality_rank.get(minimum_quality, 2)
+    max_alerts = max(1, int(alert_cfg.get("max_alerts_per_run", 10)))
+    selected = []
+    seen = set()
+    for item in results:
+        if item.get("profile") != selected_profile:
+            continue
+        if item.get("timeframe") not in ("15m", "5m"):
+            continue
+        if item.get("signal") not in ("BUY", "SHORT"):
+            continue
+        if item.get("news_risk_flag", False):
+            continue
+        if item.get("trade_plan", {}).get("entry") is None:
+            continue
+        if quality_rank.get(str(item.get("signal_quality", "LOW")).upper(), 0) < minimum_rank:
+            continue
+        key = (item.get("market"), item.get("symbol"), item.get("timeframe"), item.get("signal"))
+        if key in seen:
+            continue
+        seen.add(key)
+        selected.append(item)
+        if len(selected) >= max_alerts:
+            break
+    return selected
+
+
+def send_telegram_alerts(results, cfg):
+    """Send deduplicated paper-only alerts from the configured profile."""
     token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
     chat_id = os.getenv("TELEGRAM_CHAT_ID", "").strip()
     if not token or not chat_id:
         return {"enabled": False, "sent": 0, "reason": "Telegram credentials not configured"}
-    candidates = [
-        r for r in results
-        if r.get("timeframe") in ("15m", "5m")
-        and r.get("signal") in ("BUY", "SHORT")
-        and not r.get("news_risk_flag", False)
-        and r.get("trade_plan", {}).get("entry") is not None
-    ]
+    alert_cfg = cfg.get("telegram", {})
+    candidates = select_telegram_alerts(results, cfg)
     sent = 0
-    for item in candidates[:20]:
+    paper_only = bool(alert_cfg.get("paper_only", True))
+    for item in candidates:
         plan = item["trade_plan"]
+        prefix = (
+            "PAPER ONLY — strategy has not passed out-of-sample profitability validation.\n"
+            if paper_only else ""
+        )
         message = (
-            f"WEEX {item['market']} {item['symbol']} {item['timeframe']} "
-            f"{item['signal']} | {item.get('profile_label_fa', item.get('profile'))} | اعتبار: {item.get('signal_quality', 'نامشخص')}\nEntry: {plan['entry']}\n"
-            f"Stop: {plan['stop_loss']}\nTarget: {plan['take_profit']}\n"
+            prefix
+            + f"WEEX {item['market']} {item['symbol']} {item['timeframe']} "
+            f"{item['signal']} | {item.get('profile_label_fa', item.get('profile'))} | اعتبار: {item.get('signal_quality', 'نامشخص')}\n"
+            f"Entry: {plan['entry']}\nStop: {plan['stop_loss']}\nTarget: {plan['take_profit']}\n"
             f"Risk incl. est. fees/slippage: {plan.get('estimated_all_in_risk_usdt', plan['risk_amount_usdt'])} USDT\n"
             f"Regime: {item.get('market_regime', 'نامشخص')}\n"
-            "Analysis only — place orders manually."
+            "Analysis only — no order was placed."
         )
         try:
             response = SESSION.post(
@@ -936,8 +970,11 @@ def send_telegram_alerts(results):
                 log.warning(f"Telegram rejected alert: {payload}")
         except Exception as exc:
             log.warning(f"Telegram alert failed: {exc}")
-    return {"enabled": True, "sent": sent}
-
+    return {
+        "enabled": True, "sent": sent, "selected": len(candidates),
+        "profile": alert_cfg.get("alert_profile", "regime_aware"),
+        "paper_only": paper_only
+    }
 
 
 
@@ -1062,7 +1099,7 @@ def main():
     results = label_signal_quality(results)
     news_items = fetch_news(cfg)
     results = apply_news_risk_filter(results, news_items, cfg)
-    telegram_status = send_telegram_alerts(results)
+    telegram_status = send_telegram_alerts(results, cfg)
 
     timestamp = datetime.now(timezone.utc)
     csv_path = export_csv(results, REPORT_DIR, timestamp)
