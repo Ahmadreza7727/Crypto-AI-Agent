@@ -138,6 +138,14 @@ def request_json(url, params=None, headers=None, retries=3, timeout=25):
     raise RuntimeError(f"Request failed: {last_error}")
 
 
+def is_unsupported_market_symbol_error(exc):
+    """WEEX may list a symbol in metadata while rejecting its candle history."""
+    return (
+        isinstance(exc, requests.HTTPError)
+        and getattr(getattr(exc, "response", None), "status_code", None) == 400
+    )
+
+
 def get_weex_symbols(market, cfg):
     if market == "SPOT":
         url = f"{SPOT_URL}/api/v3/apiTradingSymbols"
@@ -1121,8 +1129,7 @@ def main():
                 try:
                     raw_by_tf[timeframe] = fetch_candles(market, symbol, timeframe, int(cfg["scanner"]["candle_limit"]), cfg)
                 except requests.HTTPError as exc:
-                    status_code = getattr(getattr(exc, "response", None), "status_code", None)
-                    if status_code == 400:
+                    if is_unsupported_market_symbol_error(exc):
                         skipped_symbols.append({
                             "market": market,
                             "symbol": symbol,
