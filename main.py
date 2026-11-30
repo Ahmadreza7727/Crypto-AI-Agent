@@ -906,22 +906,21 @@ def select_telegram_alerts(results, cfg):
     quality_rank = {"LOW": 1, "MEDIUM": 2, "HIGH": 3}
     minimum_rank = quality_rank.get(minimum_quality, 2)
     max_alerts = max(1, int(alert_cfg.get("max_alerts_per_run", 10)))
+    candidates = [
+        item for item in results
+        if item.get("profile") == selected_profile
+        and item.get("timeframe") in ("15m", "5m")
+        and item.get("signal") in ("BUY", "SHORT")
+        and not item.get("news_risk_flag", False)
+        and item.get("trade_plan", {}).get("entry") is not None
+        and quality_rank.get(str(item.get("signal_quality", "LOW")).upper(), 0) >= minimum_rank
+    ]
+    # Prefer the primary 15m setup; use 5m only when no 15m alert exists for that market/symbol/direction.
+    candidates.sort(key=lambda item: 0 if item.get("timeframe") == "15m" else 1)
     selected = []
     seen = set()
-    for item in results:
-        if item.get("profile") != selected_profile:
-            continue
-        if item.get("timeframe") not in ("15m", "5m"):
-            continue
-        if item.get("signal") not in ("BUY", "SHORT"):
-            continue
-        if item.get("news_risk_flag", False):
-            continue
-        if item.get("trade_plan", {}).get("entry") is None:
-            continue
-        if quality_rank.get(str(item.get("signal_quality", "LOW")).upper(), 0) < minimum_rank:
-            continue
-        key = (item.get("market"), item.get("symbol"), item.get("timeframe"), item.get("signal"))
+    for item in candidates:
+        key = (item.get("market"), item.get("symbol"), item.get("signal"))
         if key in seen:
             continue
         seen.add(key)
@@ -1030,6 +1029,9 @@ def label_signal_quality(results):
             if candle_open is not None and ((item.get("direction") == "LONG" and price > candle_open) or (item.get("direction") == "SHORT" and price < candle_open)):
                 score += 10
             score = min(100, score)
+            # A single active strategy cannot earn a HIGH grade, regardless of secondary confirmations.
+            if enabled < 2:
+                score = min(score, 74)
             item["signal_quality_score"] = score
             item["signal_quality"] = "HIGH" if score >= 75 else "MEDIUM" if score >= 55 else "LOW"
             item["signal_quality_note"] = "Confluence heuristic; neutral strategies count against consensus. Not a win probability."
