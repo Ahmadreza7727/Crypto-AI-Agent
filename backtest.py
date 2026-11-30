@@ -161,7 +161,6 @@ def simulate_period(market, df15, df1h, df4h, cfg, start_index, end_index, fee_r
     stop_at = min(int(end_index), len(df15))
 
     while i < stop_at - 1:
-        decision_time = times15[i] + 900_000
         hour_index = map_closed_context_index(times1h, times15, i, 3_600_000)
         if hour_index < 60:
             i += 1
@@ -363,7 +362,7 @@ def run_backtest(cfg, symbols=None, markets=None, days=None):
                 if split <= 60 or len(df15) - split < 60:
                     raise ValueError("Not enough candles for a 70/30 chronological split")
 
-                train_trades = simulate_period(
+                in_sample_trades = simulate_period(
                     market, df15, df1h, df4h, cfg, 60, split, fee_rate_pct, slippage_pct
                 )
                 test_trades = simulate_period(
@@ -374,9 +373,9 @@ def run_backtest(cfg, symbols=None, markets=None, days=None):
                     "symbol": f"{symbol}/USDT",
                     "candles_15m": len(df15),
                     "candles_1h": len(df1h),
-                    "train": summarize_trades(train_trades),
+                    "in_sample": summarize_trades(in_sample_trades),
                     "out_of_sample": summarize_trades(test_trades),
-                    "train_trades": train_trades,
+                    "in_sample_trades": in_sample_trades,
                     "out_of_sample_trades": test_trades,
                 })
             except Exception as exc:
@@ -424,7 +423,7 @@ def run_backtest(cfg, symbols=None, markets=None, days=None):
         writer = csv.DictWriter(handle, fieldnames=columns, extrasaction="ignore")
         writer.writeheader()
         for result in reports:
-            for period in ("train", "out_of_sample"):
+            for period in ("in_sample", "out_of_sample"):
                 for trade in result[f"{period}_trades"]:
                     writer.writerow({
                         "market": result["market"],
