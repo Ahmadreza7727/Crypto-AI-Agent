@@ -465,6 +465,10 @@ def indicator_snapshot(row):
     macd_hist = value("MACD_HIST")
     obv_trend = value("OBV_TREND")
     return {
+        # Legacy aliases remain for the report, Telegram and multi-timeframe consumers.
+        "rsi": value("RSI", 2), "ema20": ema20, "ema50": ema50,
+        "macd": value("MACD"), "macd_signal": value("MACD_SIGNAL"),
+        "atr": value("ATR"), "adx": value("ADX", 2), "vwap20": value("VWAP20"),
         "rsi_14": value("RSI", 2),
         "ema_20": ema20, "ema_50": ema50, "ema_100": value("EMA100"),
         "ema_200": ema200,
