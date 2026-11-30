@@ -75,6 +75,50 @@ def fetch_history(market, symbol, timeframe, limit, cfg):
     return df
 
 
+def fetch_funding_history(symbol, start_ms, end_ms, cfg):
+    """Fetch actual WEEX historical funding settlements in <=7-day windows."""
+    url = f"{agent.FUTURES_URL}/capi/v3/market/fundingRate"
+    retries = int(cfg["scanner"].get("api_retries", 3))
+    pause = max(0.0, float(cfg["scanner"].get("request_pause_seconds", 0.1)))
+    rows_all = []
+    cursor = int(start_ms)
+    window_ms = 7 * 24 * 60 * 60 * 1000
+    while cursor <= int(end_ms):
+        window_end = min(cursor + window_ms - 1, int(end_ms))
+        rows = agent.request_json(url, params={
+            "symbol": f"{symbol}USDT", "startTime": cursor,
+            "endTime": window_end, "limit": 1000
+        }, retries=retries)
+        if not isinstance(rows, list):
+            raise ValueError(f"Unexpected WEEX funding response for {symbol}")
+        rows_all.extend(rows)
+        cursor = window_end + 1
+        if pause:
+            time.sleep(pause)
+    unique = {}
+    for row in rows_all:
+        try:
+            stamp = int(row["fundingTime"])
+            rate = float(row["fundingRate"])
+            mark = float(row["markPrice"])
+            if mark > 0:
+                unique[stamp] = {"funding_time_ms": stamp, "funding_rate": rate, "mark_price": mark}
+        except (KeyError, TypeError, ValueError):
+            continue
+    return [unique[key] for key in sorted(unique)]
+
+
+def funding_cost_for_trade(direction, quantity, entry_time_ms, exit_time_ms, funding_rates):
+    """Positive value is paid by the position; negative value is received."""
+    direction_sign = 1.0 if direction == "LONG" else -1.0
+    total = 0.0
+    for item in funding_rates or []:
+        stamp = int(item["funding_time_ms"])
+        if int(entry_time_ms) < stamp <= int(exit_time_ms):
+            total += direction_sign * float(quantity) * float(item["mark_price"]) * float(item["funding_rate"])
+    return total
+
+
 def direction_at(df, index, cfg):
     """Evaluate the configured strategy votes at one already-closed candle."""
     if index < 1 or index >= len(df):
@@ -220,7 +264,7 @@ def resolve_bar_exit(direction, high, low, stop, target):
     return None, None
 
 
-def simulate_period(market, df15, df1h, df4h, cfg, start_index, end_index, fee_rate_pct, slippage_pct):
+def simulate_period(market, df15, df1h, df4h, cfg, start_index, end_index, fee_rate_pct, slippage_pct, funding_rates=None):
     """Run a non-overlapping, single-symbol simulation over [start_index,end_index)."""
     risk_cfg = cfg["risk"]
     capital = float(risk_cfg.get("capital_usdt", 250))
@@ -355,7 +399,12 @@ def simulate_period(market, df15, df1h, df4h, cfg, start_index, end_index, fee_r
             gross_pnl = (entry - executed_exit) * quantity
 
         fees = (entry * quantity + executed_exit * quantity) * fee_rate
-        net_pnl = gross_pnl - fees
+        entry_time_ms = int(df15.iloc[entry_index]["time"].value // 1_000_000)
+        exit_time_ms = int(df15.iloc[exit_index]["time"].value // 1_000_000) + 900_000
+        funding_fee = funding_cost_for_trade(
+            entry_direction, quantity, entry_time_ms, exit_time_ms, funding_rates
+        )
+        net_pnl = gross_pnl - fees - funding_fee
         hold_hours = max(0.25, (exit_index - entry_index + 1) * 0.25)
         trades.append({
             "direction": entry_direction,
@@ -370,6 +419,7 @@ def simulate_period(market, df15, df1h, df4h, cfg, start_index, end_index, fee_r
             "actual_initial_risk_usdt": round(actual_risk, 6),
             "gross_pnl_usdt": round(gross_pnl, 6),
             "estimated_fees_usdt": round(fees, 6),
+            "funding_fee_usdt": round(funding_fee, 6),
             "net_pnl_usdt": round(net_pnl, 6),
             "r_multiple": round(net_pnl / actual_risk, 6),
             "exit_reason": exit_reason,
@@ -401,6 +451,7 @@ def summarize_trades(trades):
         "win_rate_pct": round(100 * len(wins) / len(trades), 2) if trades else None,
         "net_pnl_usdt": round(sum(item["net_pnl_usdt"] for item in trades), 6),
         "estimated_fees_usdt": round(sum(item["estimated_fees_usdt"] for item in trades), 6),
+        "funding_fee_usdt": round(sum(item.get("funding_fee_usdt", 0.0) for item in trades), 6),
         "profit_factor": round(gross_profit / gross_loss, 4) if gross_loss else None,
         "expectancy_r": round(sum(returns) / len(returns), 4) if returns else None,
         "total_r": round(sum(returns), 4),
@@ -445,16 +496,23 @@ def run_backtest(cfg, symbols=None, markets=None, days=None):
                 df15 = agent.calculate_indicators(raw15)
                 df1h = agent.calculate_indicators(raw1h)
                 df4h = agent.calculate_indicators(raw4h)
+                funding_rates = []
+                if market == "FUTURES":
+                    start_funding_ms = int(df15["time"].iloc[0].value // 1_000_000)
+                    end_funding_ms = int(df15["time"].iloc[-1].value // 1_000_000) + 900_000
+                    funding_rates = fetch_funding_history(
+                        symbol, start_funding_ms, end_funding_ms, cfg
+                    )
                 split = int(len(df15) * 0.70)
                 if split <= 60 or len(df15) - split < 60:
                     raise ValueError("Not enough candles for a 70/30 chronological split")
 
                 for profile_name, profile_cfg in agent.strategy_profiles(cfg):
                     in_sample_trades = simulate_period(
-                        market, df15, df1h, df4h, profile_cfg, 60, split, fee_rate_pct, slippage_pct
+                        market, df15, df1h, df4h, profile_cfg, 60, split, fee_rate_pct, slippage_pct, funding_rates
                     )
                     test_trades = simulate_period(
-                        market, df15, df1h, df4h, profile_cfg, split, len(df15), fee_rate_pct, slippage_pct
+                        market, df15, df1h, df4h, profile_cfg, split, len(df15), fee_rate_pct, slippage_pct, funding_rates
                     )
                     in_sample_diagnostics = diagnose_period(
                         market, df15, df1h, df4h, profile_cfg, 60, split
@@ -498,7 +556,9 @@ def run_backtest(cfg, symbols=None, markets=None, days=None):
             "max_holding_hours": float(bt_cfg.get("max_holding_hours", 24)),
             "same_bar_stop_and_target": "stop assumed first (conservative)",
             "entry_filters": cfg.get("entry_filters", {}),
-            "funding_fees_included": False,
+            "funding_fees_included_for_futures": True,
+            "funding_source": "WEEX historical /capi/v3/market/fundingRate; actual settlement timestamps, rates and mark prices",
+            "funding_fees_included_for_spot": False,
             "portfolio_correlation_or_concurrent_capital_constraints_included": False,
             "position_sizing": "isolated per-symbol test using configured capital and risk; not a combined portfolio simulation",
         },
@@ -517,7 +577,7 @@ def run_backtest(cfg, symbols=None, markets=None, days=None):
         "profile", "market", "symbol", "period", "direction", "signal_time", "entry_time",
         "exit_time", "entry_price", "exit_price", "stop_loss", "take_profit",
         "quantity", "actual_initial_risk_usdt", "gross_pnl_usdt",
-        "estimated_fees_usdt", "net_pnl_usdt", "r_multiple",
+        "estimated_fees_usdt", "funding_fee_usdt", "net_pnl_usdt", "r_multiple",
         "exit_reason", "holding_hours"
     ]
     with open(csv_path, "w", newline="", encoding="utf-8-sig") as handle:
