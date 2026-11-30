@@ -325,7 +325,72 @@ def all_in_risk_per_unit(entry, stop, fee_rate, slippage):
     return abs(float(entry) - float(stop)) + float(stop) * float(slippage) + float(fee_rate) * (float(entry) + float(stop))
 
 
-def simulate_period(market, df15, df1h, df4h, cfg, start_index, end_index, fee_rate_pct, slippage_pct, funding_rates=None):
+def signal_quality_at(row, previous_row, cfg, direction, one_hour_direction, four_hour_direction):
+    """Mirror the live scanner's confluence grade for a historical 15m setup."""
+    strategy_cfg = {
+        name: dict(settings)
+        for name, settings in cfg.get("strategies", {}).items()
+    }
+    regime = classify_market_regime(row, cfg)
+    routing = cfg.get("regime_routing", {})
+    if routing.get("enabled", False):
+        if regime in ("high_volatility", "unknown"):
+            return {"score": 0, "grade": "LOW", "enabled": 0, "agreeing": 0, "regime": regime}
+        if regime == "ranging":
+            for name, settings in strategy_cfg.items():
+                settings["enabled"] = name == "bollinger_rsi"
+        elif regime == "trending":
+            for name, settings in strategy_cfg.items():
+                settings["enabled"] = name in ("ema_rsi_macd", "breakout_volume")
+        else:
+            for name, settings in strategy_cfg.items():
+                settings["enabled"] = name == "ema_rsi_macd"
+
+    votes = []
+    for name, settings in strategy_cfg.items():
+        if settings.get("enabled", False):
+            vote, _ = agent.strategy_vote(name, row, previous_row, settings)
+            votes.append(vote)
+
+    enabled = max(1, len(votes))
+    bullish = sum(1 for vote in votes if vote > 0)
+    bearish = sum(1 for vote in votes if vote < 0)
+    agreeing = max(bullish, bearish)
+    score = int(40 * min(agreeing, enabled) / enabled)
+
+    if one_hour_direction == direction:
+        score += 20
+    if four_hour_direction == direction:
+        score += 10
+
+    close = float(row["close"])
+    vwap = row.get("VWAP20")
+    if pd.notna(vwap) and (
+        (direction == "LONG" and close > float(vwap))
+        or (direction == "SHORT" and close < float(vwap))
+    ):
+        score += 10
+
+    candle_open = float(row["open"])
+    if (
+        (direction == "LONG" and close > candle_open)
+        or (direction == "SHORT" and close < candle_open)
+    ):
+        score += 10
+
+    if enabled < 2:
+        score = min(score, 74)
+    grade = "HIGH" if score >= 75 else "MEDIUM" if score >= 55 else "LOW"
+    return {
+        "score": score,
+        "grade": grade,
+        "enabled": len(votes),
+        "agreeing": agreeing,
+        "regime": regime,
+    }
+
+
+def simulate_period(market, df15, df1h, df4h, cfg, start_index, end_index, fee_rate_pct, slippage_pct, funding_rates=None, minimum_quality=None, daily_loss_guard_enabled=True):
     """Run a non-overlapping, single-symbol simulation over [start_index,end_index)."""
     risk_cfg = cfg["risk"]
     capital = float(risk_cfg.get("capital_usdt", 250))
@@ -359,7 +424,7 @@ def simulate_period(market, df15, df1h, df4h, cfg, start_index, end_index, fee_r
         if signal_day != current_day:
             current_day = signal_day
             daily_realized_pnl = 0.0
-        if daily_realized_pnl <= -daily_loss_limit:
+        if daily_loss_guard_enabled and daily_realized_pnl <= -daily_loss_limit:
             i += 1
             continue
         hour_index = map_closed_context_index(times1h, times15, i, 3_600_000)
@@ -377,15 +442,27 @@ def simulate_period(market, df15, df1h, df4h, cfg, start_index, end_index, fee_r
             continue
 
         signal_row = df15.iloc[i]
-        if block_if_4h_opposed:
-            four_hour_index = map_closed_context_index(
-                times4h, times15, i, 14_400_000
-            )
-            if four_hour_index >= 60:
-                four_hour_direction = direction_at(df4h, four_hour_index, cfg)
-                if four_hour_direction in ("LONG", "SHORT") and four_hour_direction != entry_direction:
-                    i += 1
-                    continue
+        four_hour_index = map_closed_context_index(
+            times4h, times15, i, 14_400_000
+        )
+        four_hour_direction = None
+        if four_hour_index >= 60:
+            four_hour_direction = direction_at(df4h, four_hour_index, cfg)
+        if block_if_4h_opposed and four_hour_direction in ("LONG", "SHORT") and four_hour_direction != entry_direction:
+            i += 1
+            continue
+
+        quality = signal_quality_at(
+            signal_row, df15.iloc[i - 1], cfg, entry_direction,
+            hour_direction, four_hour_direction
+        )
+        if minimum_quality:
+            quality_rank = {"LOW": 1, "MEDIUM": 2, "HIGH": 3}
+            minimum_rank = quality_rank.get(str(minimum_quality).upper(), 2)
+            if quality_rank.get(quality["grade"], 0) < minimum_rank:
+                i += 1
+                continue
+
         if require_vwap:
             vwap = signal_row["VWAP20"]
             close = float(signal_row["close"])
@@ -488,6 +565,10 @@ def simulate_period(market, df15, df1h, df4h, cfg, start_index, end_index, fee_r
         trades.append({
             "direction": entry_direction,
             "market_regime": signal_regime,
+            "signal_quality_score": quality["score"],
+            "signal_quality": quality["grade"],
+            "enabled_strategy_count": quality["enabled"],
+            "agreeing_strategy_votes": quality["agreeing"],
             "signal_time": df15.iloc[i]["time"].isoformat(),
             "entry_time": df15.iloc[entry_index]["time"].isoformat(),
             "exit_time": df15.iloc[exit_index]["time"].isoformat(),
@@ -502,7 +583,7 @@ def simulate_period(market, df15, df1h, df4h, cfg, start_index, end_index, fee_r
             "funding_fee_usdt": round(funding_fee, 6),
             "net_pnl_usdt": round(net_pnl, 6),
             "daily_realized_pnl_after_trade_usdt": round(daily_pnl_after_trade, 6),
-            "daily_loss_guard_triggered": daily_pnl_after_trade <= -daily_loss_limit,
+            "daily_loss_guard_triggered": daily_loss_guard_enabled and daily_pnl_after_trade <= -daily_loss_limit,
             "r_multiple": round(net_pnl / actual_risk, 6),
             "exit_reason": exit_reason,
             "holding_hours": round(hold_hours, 3),
@@ -546,6 +627,251 @@ def summarize_trades(trades):
         ) if trades else None,
     }
 
+
+
+def simulate_portfolio(candidates, cfg):
+    """Apply shared capital, concurrent-position, gross-exposure and daily-loss limits."""
+    risk_cfg = cfg["risk"]
+    portfolio_cfg = cfg.get("backtest", {}).get("portfolio", {})
+    starting_capital = float(risk_cfg.get("capital_usdt", 100))
+    risk_pct = float(risk_cfg.get("risk_per_trade_pct", 1.0))
+    max_leverage = max(0.0, float(risk_cfg.get("planning_max_leverage", 1.0)))
+    daily_loss_pct = max(0.0, float(risk_cfg.get("daily_loss_limit_pct", 3.0)))
+    max_concurrent = max(1, int(portfolio_cfg.get("max_concurrent_positions", 3)))
+    max_open_risk_pct = max(0.0, float(portfolio_cfg.get("max_open_risk_pct", 3.0)))
+    max_gross_exposure_pct = max(0.0, float(portfolio_cfg.get("max_gross_exposure_pct", 100.0)))
+
+    def parse_utc(value):
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed.astimezone(timezone.utc)
+
+    parsed_candidates = []
+    for candidate in candidates:
+        try:
+            entry_dt = parse_utc(candidate["entry_time"])
+            exit_dt = parse_utc(candidate["exit_time"])
+            if exit_dt < entry_dt:
+                continue
+            parsed_candidates.append((candidate, entry_dt, exit_dt))
+        except (KeyError, TypeError, ValueError):
+            continue
+
+    def candidate_sort_key(item):
+        candidate, entry_dt, _ = item
+        score = int(candidate.get("signal_quality_score", 0) or 0)
+        spot_long_priority = 0 if candidate.get("market") == "SPOT" and candidate.get("direction") == "LONG" else 1
+        return (entry_dt, -score, spot_long_priority, str(candidate.get("symbol", "")))
+
+    parsed_candidates.sort(key=candidate_sort_key)
+    equity = starting_capital
+    peak_equity = starting_capital
+    max_drawdown_usdt = 0.0
+    current_day = None
+    daily_start_equity = starting_capital
+    daily_realized_pnl = 0.0
+    open_positions = []
+    accepted = []
+    decisions = []
+    skipped = {
+        "daily_loss_limit": 0,
+        "max_concurrent_positions": 0,
+        "same_asset_already_open": 0,
+        "open_risk_limit": 0,
+        "gross_exposure_limit": 0,
+        "invalid_trade_data": 0,
+    }
+    max_open_positions_seen = 0
+    max_open_risk_usdt = 0.0
+    max_gross_exposure_usdt = 0.0
+
+    def close_due(cutoff, force=False):
+        nonlocal equity, peak_equity, max_drawdown_usdt
+        nonlocal current_day, daily_start_equity, daily_realized_pnl
+        due = [
+            position for position in open_positions
+            if force or position["exit_dt"] <= cutoff
+        ]
+        due.sort(key=lambda position: position["exit_dt"])
+        for position in due:
+            open_positions.remove(position)
+            exit_day = position["exit_dt"].date()
+            if current_day != exit_day:
+                current_day = exit_day
+                daily_realized_pnl = 0.0
+                daily_start_equity = equity
+            equity += position["net_pnl_usdt"]
+            daily_realized_pnl += position["net_pnl_usdt"]
+            peak_equity = max(peak_equity, equity)
+            max_drawdown_usdt = max(max_drawdown_usdt, peak_equity - equity)
+
+    for candidate, entry_dt, exit_dt in parsed_candidates:
+        close_due(entry_dt)
+        entry_day = entry_dt.date()
+        if current_day != entry_day:
+            current_day = entry_day
+            daily_realized_pnl = 0.0
+            daily_start_equity = equity
+
+        def reject(reason):
+            skipped[reason] += 1
+            decisions.append({
+                "profile": candidate.get("profile"),
+                "market": candidate.get("market"),
+                "symbol": candidate.get("symbol"),
+                "direction": candidate.get("direction"),
+                "signal_quality": candidate.get("signal_quality"),
+                "signal_quality_score": candidate.get("signal_quality_score"),
+                "entry_time": candidate.get("entry_time"),
+                "exit_time": candidate.get("exit_time"),
+                "accepted": False,
+                "rejection_reason": reason,
+            })
+
+        if daily_realized_pnl <= -(daily_start_equity * daily_loss_pct / 100.0):
+            reject("daily_loss_limit")
+            continue
+        if len(open_positions) >= max_concurrent:
+            reject("max_concurrent_positions")
+            continue
+
+        symbol = str(candidate.get("symbol", ""))
+        asset = symbol.split("/")[0].replace("USDT", "").strip()
+        if not asset:
+            reject("invalid_trade_data")
+            continue
+        if any(position["asset"] == asset for position in open_positions):
+            reject("same_asset_already_open")
+            continue
+
+        try:
+            original_quantity = float(candidate["quantity"])
+            original_risk = float(candidate["actual_initial_risk_usdt"])
+            entry_price = float(candidate["entry_price"])
+            if original_quantity <= 0 or original_risk <= 0 or entry_price <= 0:
+                raise ValueError("non-positive quantity, risk or entry")
+        except (KeyError, TypeError, ValueError):
+            reject("invalid_trade_data")
+            continue
+
+        risk_per_unit = original_risk / original_quantity
+        current_open_risk = sum(position["risk_usdt"] for position in open_positions)
+        risk_cap = equity * max_open_risk_pct / 100.0
+        available_risk = min(equity * risk_pct / 100.0, risk_cap - current_open_risk)
+        if available_risk <= 0:
+            reject("open_risk_limit")
+            continue
+
+        current_gross = sum(position["gross_exposure_usdt"] for position in open_positions)
+        gross_cap = equity * max_gross_exposure_pct / 100.0 * max_leverage
+        available_gross = gross_cap - current_gross
+        if available_gross <= 0:
+            reject("gross_exposure_limit")
+            continue
+
+        quantity = min(available_risk / risk_per_unit, available_gross / entry_price)
+        if quantity <= 0:
+            reject("gross_exposure_limit")
+            continue
+        scale = quantity / original_quantity
+
+        scaled_trade = dict(candidate)
+        for field in (
+            "gross_pnl_usdt", "estimated_fees_usdt", "funding_fee_usdt",
+            "net_pnl_usdt", "actual_initial_risk_usdt"
+        ):
+            if field in scaled_trade:
+                scaled_trade[field] = round(float(scaled_trade[field]) * scale, 8)
+        scaled_trade["quantity"] = round(quantity, 10)
+        scaled_trade["actual_initial_risk_usdt"] = round(quantity * risk_per_unit, 8)
+        scaled_trade["r_multiple"] = round(
+            scaled_trade["net_pnl_usdt"] / scaled_trade["actual_initial_risk_usdt"], 6
+        ) if scaled_trade["actual_initial_risk_usdt"] else 0.0
+        scaled_trade["portfolio_scale"] = round(scale, 8)
+        scaled_trade["portfolio_notional_usdt"] = round(quantity * entry_price, 8)
+        scaled_trade.pop("daily_realized_pnl_after_trade_usdt", None)
+        scaled_trade.pop("daily_loss_guard_triggered", None)
+
+        open_positions.append({
+            "exit_dt": exit_dt,
+            "net_pnl_usdt": float(scaled_trade["net_pnl_usdt"]),
+            "risk_usdt": float(scaled_trade["actual_initial_risk_usdt"]),
+            "gross_exposure_usdt": float(scaled_trade["portfolio_notional_usdt"]),
+            "asset": asset,
+        })
+        accepted.append(scaled_trade)
+        decisions.append({
+            "profile": candidate.get("profile"),
+            "market": candidate.get("market"),
+            "symbol": candidate.get("symbol"),
+            "direction": candidate.get("direction"),
+            "signal_quality": candidate.get("signal_quality"),
+            "signal_quality_score": candidate.get("signal_quality_score"),
+            "entry_time": candidate.get("entry_time"),
+            "exit_time": candidate.get("exit_time"),
+            "accepted": True,
+            "rejection_reason": "",
+            "portfolio_scale": round(scale, 8),
+            "quantity": round(quantity, 10),
+            "actual_initial_risk_usdt": round(quantity * risk_per_unit, 8),
+            "portfolio_notional_usdt": round(quantity * entry_price, 8),
+        })
+        max_open_positions_seen = max(max_open_positions_seen, len(open_positions))
+        max_open_risk_usdt = max(
+            max_open_risk_usdt,
+            sum(position["risk_usdt"] for position in open_positions)
+        )
+        max_gross_exposure_usdt = max(
+            max_gross_exposure_usdt,
+            sum(position["gross_exposure_usdt"] for position in open_positions)
+        )
+
+    close_due(datetime.max.replace(tzinfo=timezone.utc), force=True)
+    accepted.sort(key=lambda trade: parse_utc(trade["exit_time"]))
+    metrics = summarize_trades(accepted)
+    metrics.update({
+        "starting_capital_usdt": round(starting_capital, 6),
+        "ending_equity_usdt": round(equity, 6),
+        "net_pnl_usdt": round(equity - starting_capital, 6),
+        "return_pct": round((equity / starting_capital - 1.0) * 100.0, 4) if starting_capital else None,
+        "max_drawdown_usdt": round(max_drawdown_usdt, 6),
+        "max_drawdown_pct_of_peak": round(
+            max_drawdown_usdt / peak_equity * 100.0, 4
+        ) if peak_equity else None,
+        "candidate_trades": len(candidates),
+        "accepted_trades": len(accepted),
+        "rejected_trades": sum(skipped.values()),
+        "skipped": skipped,
+        "max_concurrent_positions_seen": max_open_positions_seen,
+        "max_open_risk_usdt": round(max_open_risk_usdt, 6),
+        "max_gross_exposure_usdt": round(max_gross_exposure_usdt, 6),
+    })
+
+    monthly = {}
+    for trade in accepted:
+        month = parse_utc(trade["exit_time"]).strftime("%Y-%m")
+        monthly.setdefault(month, []).append(trade)
+    monthly_breakdown = {
+        month: summarize_trades(trades)
+        for month, trades in sorted(monthly.items())
+    }
+    settings = {
+        "risk_per_trade_pct": risk_pct,
+        "max_concurrent_positions": max_concurrent,
+        "max_open_risk_pct": max_open_risk_pct,
+        "max_gross_exposure_pct": max_gross_exposure_pct,
+        "planning_max_leverage": max_leverage,
+        "daily_loss_limit_pct": daily_loss_pct,
+        "same_asset_across_markets": "only one open position per base asset; spot preferred for same-time long candidates",
+    }
+    return {
+        "metrics": metrics,
+        "trades": accepted,
+        "decisions": decisions,
+        "monthly_breakdown": monthly_breakdown,
+        "settings": settings,
+    }
 
 
 def aggregate_profile_results(reports, period="out_of_sample"):
@@ -623,21 +949,49 @@ def run_backtest(cfg, symbols=None, markets=None, days=None):
                 if split <= 60 or len(df15) - split < 60:
                     raise ValueError("Not enough candles for a 70/30 chronological split")
 
+                alert_cfg = cfg.get("telegram", {})
+                alert_profile = str(alert_cfg.get("alert_profile", "regime_aware"))
+                minimum_quality = str(alert_cfg.get("minimum_signal_quality", "MEDIUM"))
+                portfolio_candidates = []
                 for profile_name, profile_cfg in agent.strategy_profiles(cfg):
                     in_sample_trades = simulate_period(
-                        market, df15, df1h, df4h, profile_cfg, 60, split, fee_rate_pct, slippage_pct, funding_rates
+                        market, df15, df1h, df4h, profile_cfg, 60, split,
+                        fee_rate_pct, slippage_pct, funding_rates
                     )
                     test_trades = simulate_period(
-                        market, df15, df1h, df4h, profile_cfg, split, len(df15), fee_rate_pct, slippage_pct, funding_rates
+                        market, df15, df1h, df4h, profile_cfg, split, len(df15),
+                        fee_rate_pct, slippage_pct, funding_rates
                     )
-                    in_sample_diagnostics = diagnose_period(
-                        market, df15, df1h, df4h, profile_cfg, 60, split
-                    )
-                    out_of_sample_diagnostics = diagnose_period(
-                        market, df15, df1h, df4h, profile_cfg, split, len(df15)
-                    )
+                    if profile_name == alert_profile:
+                        alert_filtered_trades = simulate_period(
+                            market, df15, df1h, df4h, profile_cfg, split, len(df15),
+                            fee_rate_pct, slippage_pct, funding_rates,
+                            minimum_quality=minimum_quality,
+                            daily_loss_guard_enabled=False
+                        )
+                        portfolio_candidates.extend(alert_filtered_trades)
+                        for trade in alert_filtered_trades:
+                            trade["profile"] = profile_name
+                            trade["market"] = market
+                            trade["symbol"] = f"{symbol}/USDT"
+                    else:
+                        alert_filtered_trades = []
+
+                    if profile_name == alert_profile:
+                        in_sample_diagnostics = diagnose_period(
+                            market, df15, df1h, df4h, profile_cfg, 60, split
+                        )
+                        out_of_sample_diagnostics = diagnose_period(
+                            market, df15, df1h, df4h, profile_cfg, split, len(df15)
+                        )
+                    else:
+                        in_sample_diagnostics = None
+                        out_of_sample_diagnostics = None
+
                     for trade in in_sample_trades + test_trades:
                         trade["profile"] = profile_name
+                        trade["market"] = market
+                        trade["symbol"] = f"{symbol}/USDT"
                     reports.append({
                         "profile": profile_name,
                         "profile_label_fa": profile_cfg["profile"]["label_fa"],
@@ -653,17 +1007,24 @@ def run_backtest(cfg, symbols=None, markets=None, days=None):
                         "out_of_sample": summarize_trades(test_trades),
                         "in_sample_diagnostics": in_sample_diagnostics,
                         "out_of_sample_diagnostics": out_of_sample_diagnostics,
+                        "alert_filtered_out_of_sample": summarize_trades(alert_filtered_trades) if profile_name == alert_profile else None,
+                        "alert_filtered_candidate_trades": len(alert_filtered_trades) if profile_name == alert_profile else None,
                         "in_sample_trades": in_sample_trades,
                         "out_of_sample_trades": test_trades,
                     })
             except Exception as exc:
                 errors.append(f"{market} {symbol}: {exc}")
 
+    alert_cfg = cfg.get("telegram", {})
+    alert_profile = str(alert_cfg.get("alert_profile", "regime_aware"))
+    minimum_quality = str(alert_cfg.get("minimum_signal_quality", "MEDIUM"))
+    portfolio = simulate_portfolio(portfolio_candidates, cfg)
+    alert_filtered_summary = summarize_trades(portfolio_candidates)
     timestamp = datetime.now(timezone.utc)
     out_dir = os.path.join(agent.REPORT_DIR, "backtest")
     os.makedirs(out_dir, exist_ok=True)
     report = {
-        "version": "1.4",
+        "version": "1.5",
         "profiles_tested": ["strict", "balanced", "opportunity", "regime_aware"],
         "generated_at": timestamp.isoformat(),
         "method": "Closed 15m signal aligned with latest fully closed 1h context; profile-specific filters and regime routing; next-15m-open entry; stop-first intrabar handling; fees, slippage and historical futures funding included",
@@ -680,19 +1041,39 @@ def run_backtest(cfg, symbols=None, markets=None, days=None):
             "funding_source": "WEEX historical /capi/v3/market/fundingRate; actual settlement timestamps, rates and mark prices",
             "funding_fees_included_for_spot": False,
             "daily_loss_limit_pct_per_symbol_simulation": float(cfg["risk"].get("daily_loss_limit_pct", 3.0)),
-            "daily_loss_guard_scope": "per symbol and market simulation only; not a combined multi-position portfolio limit",
-            "portfolio_correlation_or_concurrent_capital_constraints_included": False,
-            "position_sizing": "isolated per-symbol test using configured capital and risk; not a combined portfolio simulation",
+            "daily_loss_guard_scope": "per-symbol guard for baseline metrics plus a shared daily realized-loss guard in the alert-profile portfolio simulation",
+            "portfolio_correlation_or_concurrent_capital_constraints_included": True,
+            "cross_asset_correlation_model_included": False,
+            "mark_to_market_drawdown_and_liquidation_model_included": False,
+            "historical_news_filter_included": False,
+            "position_sizing": "shared starting capital, per-trade risk budget, max concurrent positions, shared gross-exposure cap and same-asset cross-market exclusion in the selected alert-profile portfolio simulation",
         },
         "results": reports,
         "profile_aggregates": aggregate_profile_results(reports, "out_of_sample"),
+        "alert_path_validation": {
+            "profile": alert_profile,
+            "timeframe": "15m primary setup only",
+            "minimum_signal_quality": minimum_quality,
+            "independent_candidate_summary": alert_filtered_summary,
+            "scope": "Quality-gated candidates matching the configured profile and minimum heuristic grade; before shared portfolio constraints."
+        },
+        "portfolio_simulation": {
+            "profile": alert_profile,
+            "timeframe": "15m primary setup only; secondary 5m alerts are not included",
+            "minimum_signal_quality": minimum_quality,
+            "metrics": portfolio["metrics"],
+            "monthly_breakdown": portfolio["monthly_breakdown"],
+            "settings": portfolio["settings"],
+            "scope": "One shared configured capital pool with chronological entries/exits, concurrent-position cap, gross-exposure cap, same-base-asset exclusion across Spot/Futures and shared realized daily-loss limit. No cross-asset correlation, mark-to-market or liquidation model."
+        },
         "errors": errors,
-        "warning": "Research estimate only. A 70/30 chronological split is not proof of future profitability. Verify actual exchange fees, funding, slippage and contract rules.",
+        "warning": "Research estimate only. A 70/30 chronological split is not proof of future profitability. The 5m secondary alert path and point-in-time news filter are not included in this historical simulation. Verify actual exchange fees, funding, slippage and contract rules.",
     }
 
     stamp = timestamp.strftime("%Y%m%d_%H%M%S")
     json_path = os.path.join(out_dir, f"weex_backtest_{stamp}.json")
     csv_path = os.path.join(out_dir, f"weex_backtest_trades_{stamp}.csv")
+    portfolio_csv_path = os.path.join(out_dir, f"weex_backtest_portfolio_{stamp}.csv")
     with open(json_path, "w", encoding="utf-8") as handle:
         json.dump(report, handle, indent=2, ensure_ascii=False)
 
@@ -716,8 +1097,21 @@ def run_backtest(cfg, symbols=None, markets=None, days=None):
                         **trade
                     })
 
+    with open(portfolio_csv_path, "w", newline="", encoding="utf-8-sig") as handle:
+        portfolio_columns = [
+            "profile", "market", "symbol", "direction", "signal_quality",
+            "signal_quality_score", "entry_time", "exit_time", "accepted",
+            "rejection_reason", "portfolio_scale", "quantity",
+            "actual_initial_risk_usdt", "portfolio_notional_usdt"
+        ]
+        writer = csv.DictWriter(handle, fieldnames=portfolio_columns, extrasaction="ignore")
+        writer.writeheader()
+        for decision in portfolio["decisions"]:
+            writer.writerow(decision)
+
     report["json_report"] = json_path
     report["csv_report"] = csv_path
+    report["portfolio_csv_report"] = portfolio_csv_path
     # Rewrite JSON to include its own report paths.
     with open(json_path, "w", encoding="utf-8") as handle:
         json.dump(report, handle, indent=2, ensure_ascii=False)
@@ -750,6 +1144,8 @@ def main():
         )
     print("JSON:", report["json_report"])
     print("CSV:", report["csv_report"])
+    print("Portfolio simulation:", json.dumps(report.get("portfolio_simulation", {}).get("metrics", {}), ensure_ascii=False))
+    print("Portfolio CSV:", report.get("portfolio_csv_report"))
     if report["errors"]:
         print("Warnings/errors:")
         for error in report["errors"]:
