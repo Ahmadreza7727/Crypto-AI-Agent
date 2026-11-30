@@ -625,10 +625,20 @@ def simulate_price_action_period(market, df15, df1h, df5m, df4h, cfg, start_inde
     closes4h = [x + 14_400_000 for x in times4h]
     setup_cfg = cfg.get("price_action_strategy", {})
     trades = []
+    daily_loss_limit = capital * float(risk_cfg.get("daily_loss_limit_pct", 3.0)) / 100.0
+    current_day = None
+    daily_realized_pnl = 0.0
     i = max(40, int(start_index))
     stop_at = min(int(end_index), len(df15))
 
     while i < stop_at - 1:
+        signal_day = df15.iloc[i]["time"].date()
+        if signal_day != current_day:
+            current_day = signal_day
+            daily_realized_pnl = 0.0
+        if daily_realized_pnl <= -daily_loss_limit:
+            i += 1
+            continue
         decision_ms = times15[i] + 900_000
         hour_index = bisect.bisect_right(closes1h, decision_ms) - 1
         four_hour_index = bisect.bisect_right(closes4h, decision_ms) - 1
@@ -696,11 +706,16 @@ def simulate_price_action_period(market, df15, df1h, df5m, df4h, cfg, start_inde
         funding_fee = funding_cost_for_trade(direction, quantity, entry_time_ms, exit_time_ms, funding_rates)
         net_pnl = gross_pnl - fees - funding_fee
         ob = pa_result.get("order_block") or {}
+        exit_day = df15.iloc[exit_index]["time"].date()
+        if exit_day != current_day:
+            current_day = exit_day
+            daily_realized_pnl = 0.0
+        daily_realized_pnl += net_pnl
         trades.append({
             "profile": "price_action",
             "direction": direction,
             "market_regime": "price_action_structure",
-            "signal_quality_score": 70 if ob else 60,
+            "signal_quality_score": 0,
             "signal_quality": "PA_CONFIRMED",
             "setup_type": (pa_result.get("setup") or {}).get("setup", "unknown"),
             "setup_reason": pa_result.get("reason"),
@@ -720,6 +735,7 @@ def simulate_price_action_period(market, df15, df1h, df5m, df4h, cfg, start_inde
             "estimated_fees_usdt": round(fees, 6),
             "funding_fee_usdt": round(funding_fee, 6),
             "net_pnl_usdt": round(net_pnl, 6),
+            "daily_realized_pnl_after_trade_usdt": round(daily_realized_pnl, 6),
             "r_multiple": round(net_pnl / actual_risk, 6),
             "exit_reason": exit_reason,
             "holding_hours": round(max(0.25, (exit_index - entry_index + 1) * 0.25), 3),
