@@ -517,9 +517,13 @@ def build_trade_plan(direction, market, price, atr, cfg):
     if stop <= 0 or target <= 0:
         raise ValueError("Calculated stop/target is not positive")
 
-    risk_qty = risk_amount / stop_distance
+    fee_rate = float(cfg.get("backtest", {}).get("fee_rate_pct", 0.06)) / 100.0
+    slippage = float(cfg.get("backtest", {}).get("slippage_pct", 0.02)) / 100.0
+    risk_per_unit = stop_distance + stop * slippage + fee_rate * (price + stop)
+    risk_qty = risk_amount / risk_per_unit
     max_qty = (capital * max_leverage) / price
     qty = min(risk_qty, max_qty)
+    estimated_all_in_risk = qty * risk_per_unit
 
     return {
         "entry": round(price, 10),
@@ -527,6 +531,9 @@ def build_trade_plan(direction, market, price, atr, cfg):
         "take_profit": round(target, 10),
         "risk_reward": rr,
         "risk_amount_usdt": round(risk_amount, 2),
+        "estimated_all_in_risk_usdt": round(estimated_all_in_risk, 6),
+        "risk_estimate_includes_fees_and_slippage": True,
+        "funding_cost_included_in_risk_estimate": False,
         "estimated_base_quantity": round(qty, 10),
         "estimated_position_value_usdt": round(qty * price, 2),
         "calculation_only": True,
