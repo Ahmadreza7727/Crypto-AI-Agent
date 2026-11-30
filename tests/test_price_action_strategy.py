@@ -2,7 +2,7 @@ import unittest
 
 import pandas as pd
 
-from price_action_strategy import evaluate_price_action_setup
+from price_action_strategy import evaluate_price_action_setup, _find_break_retest
 
 
 def trend_rows(direction="up", n=90):
@@ -17,6 +17,32 @@ def trend_rows(direction="up", n=90):
 
 
 class PriceActionStrategyTests(unittest.TestCase):
+
+    def test_requires_decisive_break_and_retest_and_uses_retest_extreme(self):
+        rows = []
+        closes = [100, 103, 106, 109, 106, 103, 100] * 9
+        for close in closes:
+            rows.append({"open": close - 0.1, "high": close + 0.2,
+                         "low": close - 0.2, "close": close,
+                         "volume": 100.0, "ATR": 1.0})
+        rows.extend([
+            {"open": 109.0, "high": 110.4, "low": 108.8, "close": 110.2,
+             "volume": 180.0, "ATR": 1.0},
+            {"open": 109.6, "high": 109.8, "low": 109.0, "close": 109.5,
+             "volume": 100.0, "ATR": 1.0},
+            {"open": 109.6, "high": 111.2, "low": 109.4, "close": 111.0,
+             "volume": 100.0, "ATR": 1.0},
+        ])
+        setup = _find_break_retest(rows, {
+            "swing_left": 2, "swing_right": 2, "break_max_age_bars": 12,
+            "retest_tolerance_atr": 0.30, "min_break_distance_atr": 0.10,
+            "min_break_body_ratio": 0.45, "min_break_volume_ratio": 1.10,
+        })
+        self.assertIsNotNone(setup)
+        self.assertEqual(setup["direction"], "LONG")
+        self.assertAlmostEqual(setup["retest_extreme"], 109.0)
+        self.assertGreaterEqual(setup["break_body_ratio"], 0.45)
+
     def test_waits_without_confirmed_history(self):
         result = evaluate_price_action_setup([], [])
         self.assertEqual(result["direction"], "WAIT")
