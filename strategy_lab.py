@@ -215,7 +215,8 @@ def evaluate_trend_pullback(rows_15m, rows_1h=None, rows_5m=None, rows_4h=None, 
     if not near or not confirmed:
         return {"ready": True, "direction": "WAIT", "reason": "no_pullback_rejection"}
     swing_rows = rows[-12:-1]
-    stop = (min(_num(x, "low") for x in swing_rows) - 0.15*atr) if direction == "LONG" else (max(_num(x, "high") for x in swing_rows) + 0.15*atr)
+    stop_buffer = float(cfg.get("stop_buffer_atr", 0.15))*atr
+    stop = (min(_num(x, "low") for x in swing_rows) - stop_buffer) if direction == "LONG" else (max(_num(x, "high") for x in swing_rows) + stop_buffer)
     return _finish_setup(direction, _num(cur, "close"), stop, atr, cfg,
         {"setup":"trend_pullback_continuation","htf_structure":structure,"mean20":mean20,"body_ratio":body,"close_location":loc},
         "closed_candle_trend_pullback_rejection")
@@ -248,12 +249,15 @@ def evaluate_range_reversion(rows_15m, rows_1h=None, rows_5m=None, rows_4h=None,
     confirmed, body, loc = _candle_confirmed(cur, prev, direction, float(cfg.get("min_body_ratio",0.20)), float(cfg.get("close_location",0.60)))
     if not valid or not confirmed:
         return {"ready": True, "direction":"WAIT","reason":"no_failed_break_reclaim"}
-    stop = _num(cur,"low")-0.15*atr if direction=="LONG" else _num(cur,"high")+0.15*atr
+    stop_buffer=float(cfg.get("stop_buffer_atr",0.15))*atr
+    stop = _num(cur,"low")-stop_buffer if direction=="LONG" else _num(cur,"high")+stop_buffer
     entry=close
     # Mean-reversion target is the range midpoint; reject poor reward/risk.
     target=(top+bottom)/2
     risk=abs(entry-stop)
     reward=abs(target-entry)
+    if risk < float(cfg.get("min_stop_atr",0.35))*atr or risk > float(cfg.get("max_stop_atr",2.5))*atr:
+        return {"ready":True,"direction":"WAIT","reason":"stop_distance_out_of_bounds"}
     if reward < float(cfg.get("min_reward_risk",1.25))*max(risk,1e-12):
         return {"ready":True,"direction":"WAIT","reason":"midpoint_reward_too_small"}
     return {"ready":True,"direction":direction,"reason":"range_edge_failed_break_reclaim",
