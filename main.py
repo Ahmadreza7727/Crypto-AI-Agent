@@ -886,10 +886,12 @@ def export_csv(results, report_dir, timestamp):
             row.update({
                 "rsi": indicators.get("rsi"),
                 "atr": indicators.get("atr"),
+                "adx": indicators.get("adx"),
                 "entry": plan.get("entry"),
                 "stop_loss": plan.get("stop_loss"),
                 "take_profit": plan.get("take_profit"),
                 "risk_amount_usdt": plan.get("risk_amount_usdt"),
+                "estimated_all_in_risk_usdt": plan.get("estimated_all_in_risk_usdt"),
                 "estimated_position_value_usdt": plan.get("estimated_position_value_usdt")
             })
             writer.writerow(row)
