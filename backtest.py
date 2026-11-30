@@ -503,6 +503,8 @@ def run_backtest(cfg, symbols=None, markets=None, days=None):
                     funding_rates = fetch_funding_history(
                         symbol, start_funding_ms, end_funding_ms, cfg
                     )
+                    if not funding_rates:
+                        raise ValueError(f"No historical WEEX funding records returned for {symbol}; refusing to report funding-adjusted results")
                 split = int(len(df15) * 0.70)
                 if split <= 60 or len(df15) - split < 60:
                     raise ValueError("Not enough candles for a 70/30 chronological split")
