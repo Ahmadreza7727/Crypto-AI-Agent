@@ -89,3 +89,15 @@ The scanner now reports RSI(14), MACD(12,26,9) and histogram, EMA/SMA 20/50/100/
 
 ### Indicator-filter out-of-sample sensitivity
 The historical backtest now records directional indicator confirmation on each simulated trade and runs a separate out-of-sample sensitivity table at minimum scores of 3/6, 4/6, and 5/6. These are diagnostic variants, not automatically enabled production filters. Compare trade count, net PnL after fees/slippage/funding, profit factor, and expectancy; do not select a threshold from the same holdout and call it validated. A promising threshold must be frozen and tested on a later untouched period and then forward-paper tested.
+
+
+## Price-action setup engine (research-only)
+
+A separate `price_action_setup` is now attached to each 15m scan result. Its first conservative setup is a closed-candle break, retest and rejection:
+- 15m swing-level break, followed by a retest and a directional rejection/engulfing candle.
+- 1h market structure must align; an opposing 4h structure can veto the setup.
+- If 5m history is available, the final closed 5m candle must confirm the same direction.
+- A candidate order-block zone is reported only as context; it is not treated as valid support/resistance by itself.
+- Entry, stop and target are reference estimates, not orders or guaranteed fills.
+
+This is an independent research output. It does **not** override existing BUY/SHORT/WAIT signals, is not yet validated by the historical backtester, and must not be used for live trading. The next validation task is to run the exact same setup function through historical replay with realistic costs before considering it as a decision engine.
