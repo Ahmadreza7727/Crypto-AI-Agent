@@ -324,10 +324,21 @@ def simulate_period(market, df15, df1h, df4h, cfg, start_index, end_index, fee_r
     require_vwap = bool(filters.get("require_vwap_alignment", False))
     require_candle = bool(filters.get("require_candle_confirmation", False))
     trades = []
+    daily_loss_limit = capital * float(risk_cfg.get("daily_loss_limit_pct", 3.0)) / 100.0
+    current_day = None
+    daily_realized_pnl = 0.0
+    daily_guard_triggers = 0
     i = max(60, int(start_index))
     stop_at = min(int(end_index), len(df15))
 
     while i < stop_at - 1:
+        signal_day = df15.iloc[i]["time"].date()
+        if signal_day != current_day:
+            current_day = signal_day
+            daily_realized_pnl = 0.0
+        if daily_realized_pnl <= -daily_loss_limit:
+            i += 1
+            continue
         hour_index = map_closed_context_index(times1h, times15, i, 3_600_000)
         if hour_index < 60:
             i += 1
@@ -459,10 +470,14 @@ def simulate_period(market, df15, df1h, df4h, cfg, start_index, end_index, fee_r
             "estimated_fees_usdt": round(fees, 6),
             "funding_fee_usdt": round(funding_fee, 6),
             "net_pnl_usdt": round(net_pnl, 6),
+            "daily_realized_pnl_after_trade_usdt": round(daily_realized_pnl + net_pnl, 6),
             "r_multiple": round(net_pnl / actual_risk, 6),
             "exit_reason": exit_reason,
             "holding_hours": round(hold_hours, 3),
         })
+        daily_realized_pnl += net_pnl
+        if daily_realized_pnl <= -daily_loss_limit:
+            daily_guard_triggers += 1
         i = exit_index + 1
 
     return trades
@@ -599,6 +614,8 @@ def run_backtest(cfg, symbols=None, markets=None, days=None):
             "funding_fees_included_for_futures": True,
             "funding_source": "WEEX historical /capi/v3/market/fundingRate; actual settlement timestamps, rates and mark prices",
             "funding_fees_included_for_spot": False,
+            "daily_loss_limit_pct_per_symbol_simulation": float(cfg["risk"].get("daily_loss_limit_pct", 3.0)),
+            "daily_loss_guard_scope": "per symbol and market simulation only; not a combined multi-position portfolio limit",
             "portfolio_correlation_or_concurrent_capital_constraints_included": False,
             "position_sizing": "isolated per-symbol test using configured capital and risk; not a combined portfolio simulation",
         },
@@ -617,7 +634,7 @@ def run_backtest(cfg, symbols=None, markets=None, days=None):
         "profile", "market", "symbol", "period", "direction", "signal_time", "entry_time",
         "exit_time", "entry_price", "exit_price", "stop_loss", "take_profit",
         "quantity", "actual_initial_risk_usdt", "gross_pnl_usdt",
-        "estimated_fees_usdt", "funding_fee_usdt", "net_pnl_usdt", "r_multiple",
+        "estimated_fees_usdt", "funding_fee_usdt", "net_pnl_usdt", "daily_realized_pnl_after_trade_usdt", "r_multiple",
         "exit_reason", "holding_hours"
     ]
     with open(csv_path, "w", newline="", encoding="utf-8-sig") as handle:
