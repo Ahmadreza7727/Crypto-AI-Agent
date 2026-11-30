@@ -1,5 +1,7 @@
 import unittest
 
+import pandas as pd
+
 from price_action_strategy import evaluate_price_action_setup
 
 
@@ -19,6 +21,15 @@ class PriceActionStrategyTests(unittest.TestCase):
         result = evaluate_price_action_setup([], [])
         self.assertEqual(result["direction"], "WAIT")
         self.assertFalse(result["ready"])
+
+    def test_accepts_pandas_dataframes(self):
+        rows = trend_rows("up")
+        result = evaluate_price_action_setup(
+            pd.DataFrame(rows), pd.DataFrame(rows),
+            pd.DataFrame(rows), pd.DataFrame(rows)
+        )
+        self.assertTrue(result["ready"])
+        self.assertEqual(result["direction"], "WAIT")
 
     def test_waits_when_no_break_retest(self):
         rows = trend_rows("up")
