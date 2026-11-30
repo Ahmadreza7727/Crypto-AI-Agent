@@ -95,7 +95,7 @@
     ]
   },
   "backtest": {
-    "history_days": 90,
+    "history_days": 180,
     "symbols": [
       "BTC",
       "ETH",
@@ -115,7 +115,12 @@
     "fee_rate_pct": 0.06,
     "slippage_pct": 0.02,
     "max_holding_hours": 24,
-    "history_page_size": 1000
+    "history_page_size": 1000,
+    "portfolio": {
+      "max_concurrent_positions": 3,
+      "max_open_risk_pct": 3,
+      "max_gross_exposure_pct": 100
+    }
   },
   "entry_filters": {
     "require_vwap_alignment": true,
