@@ -15,7 +15,7 @@ permissions:
 jobs:
   historical-backtest:
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 45
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -30,12 +30,12 @@ jobs:
           pip install -r requirements.txt
       - name: Run unit tests
         run: python -m unittest discover -s tests -v
-      - name: Run full configured backtest on pull requests
+      - name: Run fast pull-request validation backtest
         if: github.event_name == 'pull_request'
-        run: python backtest.py
-      - name: Run scheduled or manual backtest
+        run: python backtest.py --days 30 --symbols BTC ETH SOL --markets SPOT FUTURES
+      - name: Run full historical backtest
         if: github.event_name != 'pull_request'
-        run: python backtest.py
+        run: python backtest.py --days 180
       - name: Upload Backtest Reports
         if: always()
         uses: actions/upload-artifact@v4
