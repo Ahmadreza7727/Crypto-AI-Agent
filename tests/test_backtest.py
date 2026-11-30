@@ -62,7 +62,7 @@ class BacktestCoreTests(unittest.TestCase):
         import main
         base = main.load_config()
         profiles = dict(main.strategy_profiles(base))
-        self.assertEqual(set(profiles), {"strict", "balanced", "opportunity"})
+        self.assertEqual(set(profiles), {"strict", "balanced", "opportunity", "regime_aware"})
         risk_settings = [profiles[name]["risk"] for name in profiles]
         self.assertEqual(risk_settings[0], risk_settings[1])
         self.assertEqual(risk_settings[1], risk_settings[2])
@@ -116,6 +116,12 @@ class BacktestCoreTests(unittest.TestCase):
         entry = next(x for x in results if x["timeframe"] == "15m")
         self.assertEqual(entry["signal_quality_score"], 90)
         self.assertEqual(entry["signal_quality"], "HIGH")
+
+    def test_regime_classifier_identifies_trending_ranging_and_high_volatility(self):
+        cfg = {"regime_routing": {"enabled": True, "adx_range_max": 18, "adx_trend_min": 25, "max_atr_pct": 2.5}}
+        self.assertEqual(backtest.classify_market_regime({"close": 100, "ATR": 1, "ADX": 30}, cfg), "trending")
+        self.assertEqual(backtest.classify_market_regime({"close": 100, "ATR": 1, "ADX": 12}, cfg), "ranging")
+        self.assertEqual(backtest.classify_market_regime({"close": 100, "ATR": 3, "ADX": 30}, cfg), "high_volatility")
 
     def test_positive_funding_is_paid_by_longs_and_received_by_shorts(self):
         rates = [{"funding_time_ms": 200, "funding_rate": 0.001, "mark_price": 1000}]
