@@ -23,7 +23,11 @@ def result(tf, direction, market="FUTURES"):
         "direction": direction,
         "signal": "BUY" if direction == "LONG" else ("SHORT" if direction == "SHORT" else "WAIT"),
         "price": 100.0,
-        "indicators": {"atr": 2.0},
+        "candle_open": 99.0 if direction == "LONG" else 101.0,
+        "indicators": {
+            "atr": 2.0,
+            "vwap20": 99.0 if direction == "LONG" else 101.0,
+        },
         "trade_plan": {"entry": 100.0},
     }
 
@@ -74,6 +78,46 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(one_hour["signal"], "CONTEXT_ONLY")
         self.assertIsNone(one_hour["trade_plan"]["entry"])
         self.assertEqual(fifteen["signal"], "BUY")
+
+    def test_4h_context_can_veto_opposing_15m_entry(self):
+        cfg = config()
+        cfg["entry_filters"] = {"require_4h_alignment": True}
+        rows = [
+            result("1h", "LONG"),
+            result("15m", "LONG"),
+            result("4h", "SHORT"),
+        ]
+        filtered = main.apply_multi_timeframe_filter(rows, cfg)
+        entry = next(x for x in filtered if x["timeframe"] == "15m")
+        self.assertEqual(entry["signal"], "WAIT")
+        self.assertIn("4h context", entry["filter_reason"])
+
+    def test_vwap_filter_blocks_long_below_vwap(self):
+        cfg = config()
+        cfg["entry_filters"] = {"require_vwap_alignment": True}
+        rows = [result("1h", "LONG"), result("15m", "LONG")]
+        entry = next(
+            x for x in main.apply_multi_timeframe_filter(rows, cfg)
+            if x["timeframe"] == "15m"
+        )
+        entry["indicators"]["vwap20"] = 101.0
+        # Re-run with a fresh result after changing the VWAP input.
+        rows = [result("1h", "LONG"), result("15m", "LONG")]
+        next(x for x in rows if x["timeframe"] == "15m")["indicators"]["vwap20"] = 101.0
+        filtered = main.apply_multi_timeframe_filter(rows, cfg)
+        entry = next(x for x in filtered if x["timeframe"] == "15m")
+        self.assertEqual(entry["signal"], "WAIT")
+        self.assertIn("VWAP", entry["filter_reason"])
+
+    def test_candle_confirmation_blocks_red_long_signal(self):
+        cfg = config()
+        cfg["entry_filters"] = {"require_candle_confirmation": True}
+        rows = [result("1h", "LONG"), result("15m", "LONG")]
+        next(x for x in rows if x["timeframe"] == "15m")["candle_open"] = 101.0
+        filtered = main.apply_multi_timeframe_filter(rows, cfg)
+        entry = next(x for x in filtered if x["timeframe"] == "15m")
+        self.assertEqual(entry["signal"], "WAIT")
+        self.assertIn("candle confirmation", entry["filter_reason"])
 
     def test_4h_is_context_only(self):
         rows = [result("4h", "LONG")]
