@@ -1036,9 +1036,12 @@ def strategy_profiles(base_cfg):
             cfg["strategies"]["ema_rsi_macd"].update({"long_rsi_min": 48, "long_rsi_max": 72, "short_rsi_min": 28, "short_rsi_max": 52})
             cfg["strategies"]["breakout_volume"]["volume_multiplier"] = 1.2
         if name == "regime_aware":
-            cfg["scanner"]["min_strategy_votes"] = 1
+            # Only trade clear trends where BOTH independent configured strategies agree.
+            # Ranging/transitional regimes currently lack a separately validated edge,
+            # so regime routing intentionally returns WAIT there rather than forcing a trade.
+            cfg["scanner"]["min_strategy_votes"] = 2
             cfg["regime_routing"] = {"enabled": True, "adx_range_max": 18, "adx_trend_min": 25, "max_atr_pct": 2.5}
-            cfg["entry_filters"] = {"require_vwap_alignment": False, "require_candle_confirmation": False, "block_if_4h_opposed": False}
+            cfg["entry_filters"] = {"require_vwap_alignment": True, "require_candle_confirmation": True, "block_if_4h_opposed": True}
         profiles.append((name, cfg))
     return profiles
 
