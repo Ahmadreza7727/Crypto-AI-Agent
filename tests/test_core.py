@@ -119,6 +119,16 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(filtered[0]["signal"], "CONTEXT_ONLY")
         self.assertIsNone(filtered[0]["trade_plan"]["entry"])
 
+    def test_trade_plan_all_in_risk_stays_within_one_percent_budget(self):
+        import main
+        cfg = main.load_config()
+        plan = main.build_trade_plan("LONG", "FUTURES", 100, 2, cfg)
+        self.assertLessEqual(
+            plan["estimated_all_in_risk_usdt"],
+            plan["risk_amount_usdt"] + 1e-6
+        )
+        self.assertTrue(plan["risk_estimate_includes_fees_and_slippage"])
+
 
 if __name__ == "__main__":
     unittest.main()
