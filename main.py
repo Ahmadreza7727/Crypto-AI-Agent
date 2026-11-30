@@ -524,8 +524,8 @@ def build_trade_plan(direction, market, price, atr, cfg):
     }
 
 
-def analyze_one(market, symbol, timeframe, cfg):
-    raw = fetch_candles(
+def analyze_one(market, symbol, timeframe, cfg, raw_data=None):
+    raw = raw_data if raw_data is not None else fetch_candles(
         market, symbol, timeframe,
         int(cfg["scanner"]["candle_limit"]), cfg
     )
