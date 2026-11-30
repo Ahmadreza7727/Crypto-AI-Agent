@@ -12,6 +12,7 @@ import requests
 import pandas as pd
 
 import price_action
+import price_action_strategy
 
 # ============================================================
 # CRYPTO AI AGENT V6.0
@@ -1238,12 +1239,27 @@ def main():
                 time.sleep(pause)
             if symbol_unavailable:
                 continue
+            try:
+                price_action_setup = price_action_strategy.evaluate_price_action_setup(
+                    raw_by_tf.get("15m", []),
+                    raw_by_tf.get("1h", []),
+                    raw_by_tf.get("5m", []),
+                    raw_by_tf.get("4h", []),
+                    cfg.get("price_action_strategy", {})
+                )
+            except Exception as exc:
+                price_action_setup = {
+                    "ready": False, "direction": "WAIT",
+                    "reason": f"price_action_engine_error: {exc}"
+                }
             for profile_name, profile_cfg in profiles:
                 for timeframe, raw_data in raw_by_tf.items():
                     try:
                         result = analyze_one(market, symbol, timeframe, profile_cfg, raw_data=raw_data)
                         result["profile"] = profile_name
                         result["profile_label_fa"] = profile_cfg["profile"]["label_fa"]
+                        if timeframe == "15m":
+                            result["price_action_setup"] = price_action_setup
                         results.append(result)
                     except Exception as exc:
                         errors.append(f"{market} {symbol} {timeframe} [{profile_name}]: {exc}")
