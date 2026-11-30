@@ -606,7 +606,7 @@ def simulate_period(market, df15, df1h, df4h, cfg, start_index, end_index, fee_r
     return trades
 
 
-def simulate_price_action_period(market, df15, df1h, df5m, df4h, cfg, start_index, end_index, fee_rate_pct, slippage_pct, funding_rates=None):
+def simulate_price_action_period(market, df15, df1h, df5m, df4h, cfg, start_index, end_index, fee_rate_pct, slippage_pct, funding_rates=None, setup_evaluator=None, setup_cfg_override=None, strategy_name="price_action"):
     """Replay the same closed-candle PA setup engine used by the live scanner."""
     risk_cfg = cfg["risk"]
     capital = float(risk_cfg.get("capital_usdt", 250))
@@ -623,7 +623,8 @@ def simulate_price_action_period(market, df15, df1h, df5m, df4h, cfg, start_inde
     closes1h = [x + 3_600_000 for x in times1h]
     closes5m = [x + 300_000 for x in times5m]
     closes4h = [x + 14_400_000 for x in times4h]
-    setup_cfg = cfg.get("price_action_strategy", {})
+    setup_cfg = setup_cfg_override if setup_cfg_override is not None else cfg.get("price_action_strategy", {})
+    evaluator = setup_evaluator or evaluate_price_action_setup
     trades = []
     daily_loss_limit = capital * float(risk_cfg.get("daily_loss_limit_pct", 3.0)) / 100.0
     current_day = None
@@ -649,7 +650,7 @@ def simulate_price_action_period(market, df15, df1h, df5m, df4h, cfg, start_inde
 
         # Bounded trailing windows keep replay efficient and ensure the setup
         # function can only see candles that were closed at the decision time.
-        pa_result = evaluate_price_action_setup(
+        pa_result = evaluator(
             df15.iloc[max(0, i - 179):i + 1],
             df1h.iloc[max(0, hour_index - 119):hour_index + 1],
             df5m.iloc[max(0, five_minute_index - 2):five_minute_index + 1],
@@ -712,7 +713,8 @@ def simulate_price_action_period(market, df15, df1h, df5m, df4h, cfg, start_inde
             daily_realized_pnl = 0.0
         daily_realized_pnl += net_pnl
         trades.append({
-            "profile": "price_action",
+            "profile": strategy_name,
+            "strategy_id": strategy_name,
             "direction": direction,
             "market_regime": "price_action_structure",
             "signal_quality_score": 0,
