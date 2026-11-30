@@ -295,7 +295,7 @@ def evaluate_volatility_expansion(rows_15m, rows_1h=None, rows_5m=None, rows_4h=
     confirmed,body,loc=_candle_confirmed(cur,prev,direction,float(cfg.get("min_body_ratio",0.45)),float(cfg.get("close_location",0.70)))
     if not confirmed:
         return {"ready":True,"direction":"WAIT","reason":"expansion_candle_not_confirmed"}
-    stop=low-0.15*atr if direction=="LONG" else high+0.15*atr
+    stop=high-0.15*atr if direction=="LONG" else low+0.15*atr
     return _finish_setup(direction,close,stop,atr,cfg,
         {"setup":"volatility_compression_expansion","compression_width":prior_width,"compression_threshold":threshold,"volume_ratio":volratio,"body_ratio":body},
         "compressed_range_closed_candle_expansion")
