@@ -728,9 +728,9 @@ def send_telegram_alerts(results):
         plan = item["trade_plan"]
         message = (
             f"WEEX {item['market']} {item['symbol']} {item['timeframe']} "
-            f"{item['signal']}\\nEntry: {plan['entry']}\\n"
-            f"Stop: {plan['stop_loss']}\\nTarget: {plan['take_profit']}\\n"
-            f"Risk: {plan['risk_amount_usdt']} USDT\\n"
+            f"{item['signal']}\nEntry: {plan['entry']}\n"
+            f"Stop: {plan['stop_loss']}\nTarget: {plan['take_profit']}\n"
+            f"Risk: {plan['risk_amount_usdt']} USDT\n"
             "Analysis only — place orders manually."
         )
         try:
