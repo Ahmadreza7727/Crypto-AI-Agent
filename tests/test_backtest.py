@@ -66,6 +66,8 @@ class BacktestCoreTests(unittest.TestCase):
         risk_settings = [profiles[name]["risk"] for name in profiles]
         self.assertEqual(risk_settings[0], risk_settings[1])
         self.assertEqual(risk_settings[1], risk_settings[2])
+        self.assertEqual(risk_settings[2], risk_settings[3])
+        self.assertTrue(profiles["regime_aware"]["regime_routing"]["enabled"])
 
     def test_profiles_have_distinct_filter_strictness(self):
         import main
