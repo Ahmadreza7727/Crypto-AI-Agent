@@ -762,6 +762,7 @@ def analyze_one(market, symbol, timeframe, cfg, raw_data=None):
         "candle_open": round(float(row["open"]), 10),
         "candle_time": row["time"].isoformat(),
         "indicators": indicator_snapshot(row),
+        "price_action": price_action_report,
         "indicator_confirmation": indicator_confirmation(row, direction),
         "strategy_votes": {
             "bullish": int(bullish), "bearish": int(bearish),
