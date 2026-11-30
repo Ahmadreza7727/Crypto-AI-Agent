@@ -32,7 +32,7 @@
     "4h"
   ],
   "scanner": {
-    "candle_limit": 100,
+    "candle_limit": 260,
     "min_strategy_votes": 2,
     "request_pause_seconds": 0.08
   },
@@ -133,5 +133,39 @@
     "paper_only": true,
     "max_alerts_per_run": 10,
     "max_signal_age_minutes": 5
+  },
+  "indicators": {
+    "enabled": true,
+    "trend_emas": [
+      20,
+      50,
+      100,
+      200
+    ],
+    "trend_smas": [
+      20,
+      50,
+      100,
+      200
+    ],
+    "momentum": [
+      "rsi_14",
+      "macd_12_26_9"
+    ],
+    "volatility": [
+      "atr_14",
+      "adx_14"
+    ],
+    "volume": [
+      "relative_volume_20",
+      "obv"
+    ],
+    "context": [
+      "vwap_20"
+    ],
+    "signal_role": "confirmation_only"
+  },
+  "price_action": {
+    "indicator_role": "confirmation_only"
   }
 }
