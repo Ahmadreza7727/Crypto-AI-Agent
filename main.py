@@ -482,6 +482,42 @@ def indicator_snapshot(row):
         "obv": value("OBV"), "obv_trend": ("rising" if obv_trend > 0 else "falling" if obv_trend < 0 else "flat") if obv_trend is not None else "unavailable",
     }
 
+
+def indicator_confirmation(row, direction):
+    """Directional context score only; intentionally does not alter entry decisions."""
+    if direction not in ("LONG", "SHORT"):
+        return {"score": 0, "out_of": 6, "label": "not_scored", "factors": []}
+    sign = 1 if direction == "LONG" else -1
+    factors = []
+    close = float(row["close"])
+    ema20, ema50, ema200 = row.get("EMA20"), row.get("EMA50"), row.get("EMA200")
+    if all(pd.notna(x) for x in (ema20, ema50, ema200)):
+        aligned = (close > float(ema20) > float(ema50) and close > float(ema200)) if sign > 0 else (
+            close < float(ema20) < float(ema50) and close < float(ema200)
+        )
+        factors.append({"name": "ema_trend_stack", "aligned": bool(aligned)})
+    hist = row.get("MACD_HIST")
+    if pd.notna(hist):
+        factors.append({"name": "macd_momentum", "aligned": float(hist) * sign > 0})
+    rsi = row.get("RSI")
+    if pd.notna(rsi):
+        value = float(rsi)
+        factors.append({"name": "rsi_momentum_zone", "aligned": (50 <= value <= 70) if sign > 0 else (30 <= value <= 50)})
+    obv = row.get("OBV_TREND")
+    if pd.notna(obv):
+        factors.append({"name": "obv_flow", "aligned": float(obv) * sign > 0})
+    adx = row.get("ADX")
+    if pd.notna(adx):
+        factors.append({"name": "adx_trend_strength", "aligned": float(adx) >= 20})
+    relvol = row.get("RELATIVE_VOLUME20")
+    if pd.notna(relvol):
+        factors.append({"name": "relative_volume", "aligned": float(relvol) >= 1.2})
+    score, total = sum(bool(x["aligned"]) for x in factors), len(factors)
+    ratio = score / total if total else 0
+    label = "supportive" if ratio >= 0.67 else ("mixed" if ratio >= 0.34 else "weak")
+    return {"score": score, "out_of": total, "label": label, "factors": factors,
+            "note": "Research metadata only; does not veto or create a trade signal."}
+
 def strategy_vote(name, row, prev, settings):
     if not settings.get("enabled", True):
         return 0, "disabled"
@@ -656,8 +692,8 @@ def analyze_one(market, symbol, timeframe, cfg, raw_data=None):
                 "candle_time": row["time"].isoformat(),
                 "indicators": indicator_snapshot(row),
                 "price_action": price_action_report,
-                "price_action": price_action_report,
-        "strategy_votes": {"bullish": 0, "bearish": 0, "enabled": 0, "minimum_required": 0},
+                "indicator_confirmation": indicator_confirmation(row, "WAIT"),
+                "strategy_votes": {"bullish": 0, "bearish": 0, "enabled": 0, "minimum_required": 0},
                 "direction": "WAIT", "signal": "WAIT",
                 "trade_plan": build_trade_plan("WAIT", market, price, atr, cfg),
                 "strategy_details": [], "reason": f"Regime filter: {regime}; no entry",
@@ -722,6 +758,7 @@ def analyze_one(market, symbol, timeframe, cfg, raw_data=None):
         "candle_open": round(float(row["open"]), 10),
         "candle_time": row["time"].isoformat(),
         "indicators": indicator_snapshot(row),
+        "indicator_confirmation": indicator_confirmation(row, direction),
         "strategy_votes": {
             "bullish": int(bullish), "bearish": int(bearish),
             "enabled": len(votes),
