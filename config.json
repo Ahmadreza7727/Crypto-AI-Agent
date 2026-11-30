@@ -120,5 +120,11 @@
     "require_vwap_alignment": true,
     "require_candle_confirmation": true,
     "block_if_4h_opposed": false
+  },
+  "telegram": {
+    "alert_profile": "regime_aware",
+    "minimum_signal_quality": "MEDIUM",
+    "paper_only": true,
+    "max_alerts_per_run": 10
   }
 }
