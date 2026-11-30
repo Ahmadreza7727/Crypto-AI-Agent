@@ -50,6 +50,8 @@ class IndicatorSuiteTests(unittest.TestCase):
         df = main.calculate_indicators(self.make_candles())
         snapshot = main.indicator_snapshot(df.iloc[-1])
         self.assertIn(snapshot["trend_stack"], ("bullish", "bearish", "mixed"))
+        for legacy_key in ("atr", "vwap20", "ema20", "ema50", "macd", "macd_signal"):
+            self.assertIn(legacy_key, snapshot)
         self.assertIn(snapshot["macd_momentum"], ("bullish", "bearish", "flat"))
         self.assertIn(snapshot["obv_trend"], ("rising", "falling", "flat"))
         self.assertGreater(snapshot["ema_200"], 0)
