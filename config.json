@@ -182,5 +182,22 @@
     "min_break_volume_ratio": 1.1,
     "min_stop_atr": 0.35,
     "max_stop_atr": 2.5
+  },
+  "strategy_lab": {
+    "enabled": true,
+    "liquidity_sweep": {
+      "swing_left": 3,
+      "swing_right": 3,
+      "level_lookback_bars": 48,
+      "min_sweep_depth_atr": 0.05,
+      "max_sweep_depth_atr": 0.8,
+      "reclaim_buffer_atr": 0.02,
+      "min_rejection_body_ratio": 0.2,
+      "close_location_min": 0.65,
+      "stop_buffer_atr": 0.15,
+      "min_stop_atr": 0.35,
+      "max_stop_atr": 2.5,
+      "risk_reward_ratio": 2
+    }
   }
 }
