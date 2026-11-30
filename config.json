@@ -70,6 +70,28 @@
     "rss_feeds": [
       "https://www.coindesk.com/arc/outboundfeeds/rss/",
       "https://cointelegraph.com/rss"
+    ],
+    "risk_filter_enabled": true,
+    "risk_window_hours": 3,
+    "risk_keywords": [
+      "fed",
+      "fomc",
+      "rate decision",
+      "interest rate",
+      "cpi",
+      "inflation",
+      "sec",
+      "regulation",
+      "lawsuit",
+      "hack",
+      "exploit",
+      "security breach",
+      "exchange outage",
+      "liquidation",
+      "bankruptcy",
+      "depeg",
+      "etf approval",
+      "etf rejection"
     ]
   },
   "backtest": {
