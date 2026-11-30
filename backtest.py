@@ -119,6 +119,25 @@ def funding_cost_for_trade(direction, quantity, entry_time_ms, exit_time_ms, fun
     return total
 
 
+def classify_market_regime(row, cfg):
+    """Classify a closed candle using ADX and ATR percentage; never a forecast."""
+    routing = cfg.get("regime_routing", {})
+    if not routing.get("enabled", False):
+        return "unclassified"
+    close = float(row["close"])
+    atr = float(row["ATR"])
+    adx = float(row["ADX"]) if pd.notna(row.get("ADX")) else float("nan")
+    if close <= 0 or atr <= 0 or pd.isna(adx):
+        return "unknown"
+    if (atr / close) * 100 >= float(routing.get("max_atr_pct", 2.5)):
+        return "high_volatility"
+    if adx >= float(routing.get("adx_trend_min", 25)):
+        return "trending"
+    if adx <= float(routing.get("adx_range_max", 18)):
+        return "ranging"
+    return "transitional"
+
+
 def direction_at(df, index, cfg):
     """Evaluate the configured strategy votes at one already-closed candle."""
     if index < 1 or index >= len(df):
@@ -131,8 +150,27 @@ def direction_at(df, index, cfg):
     if row[needed].isna().any():
         return "WAIT"
 
+    strategy_cfg = cfg["strategies"]
+    regime = classify_market_regime(row, cfg)
+    if cfg.get("regime_routing", {}).get("enabled", False):
+        if regime in ("high_volatility", "unknown"):
+            return "WAIT"
+        import copy
+        strategy_cfg = copy.deepcopy(strategy_cfg)
+        if regime == "ranging":
+            strategy_cfg["ema_rsi_macd"]["enabled"] = False
+            strategy_cfg["breakout_volume"]["enabled"] = False
+            strategy_cfg["bollinger_rsi"]["enabled"] = True
+        elif regime == "trending":
+            strategy_cfg["ema_rsi_macd"]["enabled"] = True
+            strategy_cfg["breakout_volume"]["enabled"] = True
+            strategy_cfg["bollinger_rsi"]["enabled"] = False
+        else:
+            strategy_cfg["ema_rsi_macd"]["enabled"] = True
+            strategy_cfg["breakout_volume"]["enabled"] = False
+            strategy_cfg["bollinger_rsi"]["enabled"] = False
     votes = []
-    for name, settings in cfg["strategies"].items():
+    for name, settings in strategy_cfg.items():
         if settings.get("enabled", False):
             vote, _ = agent.strategy_vote(name, row, prev, settings)
             votes.append(vote)
@@ -546,7 +584,7 @@ def run_backtest(cfg, symbols=None, markets=None, days=None):
     os.makedirs(out_dir, exist_ok=True)
     report = {
         "version": "1.2",
-        "profiles_tested": ["strict", "balanced", "opportunity"],
+        "profiles_tested": ["strict", "balanced", "opportunity", "regime_aware"],
         "generated_at": timestamp.isoformat(),
         "method": "15m entries aligned with the latest fully closed 1h/4h context at the 15m close plus VWAP and candle confirmation; next-15m-open entry",
         "markets": markets,
