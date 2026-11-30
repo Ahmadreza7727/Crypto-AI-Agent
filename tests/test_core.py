@@ -191,6 +191,7 @@ class CoreTests(unittest.TestCase):
             return {
                 "profile": profile, "market": "FUTURES", "symbol": symbol,
                 "timeframe": "15m", "signal": signal, "signal_quality": quality,
+                "signal_quality_score": 60, "candle_time": "2026-11-30T12:00:00+00:00",
                 "news_risk_flag": False, "trade_plan": {"entry": 100},
             }
         rows = [
@@ -201,9 +202,45 @@ class CoreTests(unittest.TestCase):
             item("regime_aware", "ETH/USDT", "MEDIUM"),
             item("regime_aware", "SOL/USDT", "HIGH", "SHORT"),
         ]
-        selected = main.select_telegram_alerts(rows, cfg)
+        from datetime import datetime, timezone
+        now = datetime(2026, 11, 30, 12, 19, tzinfo=timezone.utc)
+        selected = main.select_telegram_alerts(rows, cfg, now=now)
         self.assertEqual([(x["symbol"], x["signal"], x["timeframe"]) for x in selected],
                          [("ETH/USDT", "BUY", "15m"), ("SOL/USDT", "SHORT", "15m")])
+
+    def test_telegram_alerts_expire_after_freshness_window(self):
+        from datetime import datetime, timezone
+        cfg = {"telegram": {
+            "alert_profile": "regime_aware",
+            "minimum_signal_quality": "MEDIUM",
+            "max_alerts_per_run": 10,
+            "max_signal_age_minutes": 5,
+        }}
+        item = {
+            "profile": "regime_aware", "market": "FUTURES", "symbol": "BTC/USDT",
+            "timeframe": "15m", "signal": "BUY", "signal_quality": "MEDIUM",
+            "signal_quality_score": 60, "candle_time": "2026-11-30T12:00:00+00:00",
+            "news_risk_flag": False, "trade_plan": {"entry": 100},
+        }
+        fresh_now = datetime(2026, 11, 30, 12, 19, tzinfo=timezone.utc)
+        stale_now = datetime(2026, 11, 30, 12, 20, tzinfo=timezone.utc)
+        self.assertEqual(len(main.select_telegram_alerts([item], cfg, now=fresh_now)), 1)
+        self.assertEqual(len(main.select_telegram_alerts([item], cfg, now=stale_now)), 0)
+
+    def test_telegram_alerts_fail_closed_when_candle_timestamp_missing(self):
+        from datetime import datetime, timezone
+        cfg = {"telegram": {
+            "alert_profile": "regime_aware",
+            "minimum_signal_quality": "MEDIUM",
+            "max_signal_age_minutes": 5,
+        }}
+        item = {
+            "profile": "regime_aware", "market": "FUTURES", "symbol": "BTC/USDT",
+            "timeframe": "15m", "signal": "BUY", "signal_quality": "MEDIUM",
+            "trade_plan": {"entry": 100}, "news_risk_flag": False,
+        }
+        now = datetime(2026, 11, 30, 12, 19, tzinfo=timezone.utc)
+        self.assertEqual(main.select_telegram_alerts([item], cfg, now=now), [])
 
 
 if __name__ == "__main__":
