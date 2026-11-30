@@ -96,12 +96,6 @@ class CoreTests(unittest.TestCase):
         cfg = config()
         cfg["entry_filters"] = {"require_vwap_alignment": True}
         rows = [result("1h", "LONG"), result("15m", "LONG")]
-        entry = next(
-            x for x in main.apply_multi_timeframe_filter(rows, cfg)
-            if x["timeframe"] == "15m"
-        )
-        entry["indicators"]["vwap20"] = 101.0
-        # Re-run with a fresh result after changing the VWAP input.
         rows = [result("1h", "LONG"), result("15m", "LONG")]
         next(x for x in rows if x["timeframe"] == "15m")["indicators"]["vwap20"] = 101.0
         filtered = main.apply_multi_timeframe_filter(rows, cfg)
