@@ -143,10 +143,12 @@ def _order_block(rows, setup, cfg):
 def evaluate_price_action_setup(rows_15m, rows_1h=None, rows_5m=None, rows_4h=None, cfg=None):
     """Return a conservative 15m break/retest setup or WAIT, using closed candles only."""
     cfg = cfg or {}
-    rows_15m = list(rows_15m or [])
-    rows_1h = list(rows_1h or [])
-    rows_5m = list(rows_5m or [])
-    rows_4h = list(rows_4h or [])
+    # Accept both ordinary candle lists and pandas DataFrames without
+    # evaluating a DataFrame's ambiguous truth value.
+    rows_15m = [] if rows_15m is None else list(rows_15m.to_dict("records") if hasattr(rows_15m, "to_dict") else rows_15m)
+    rows_1h = [] if rows_1h is None else list(rows_1h.to_dict("records") if hasattr(rows_1h, "to_dict") else rows_1h)
+    rows_5m = [] if rows_5m is None else list(rows_5m.to_dict("records") if hasattr(rows_5m, "to_dict") else rows_5m)
+    rows_4h = [] if rows_4h is None else list(rows_4h.to_dict("records") if hasattr(rows_4h, "to_dict") else rows_4h)
     if len(rows_15m) < 40 or len(rows_1h) < 30:
         return {"ready": False, "direction": "WAIT", "reason": "insufficient_closed_history"}
     left, right = int(cfg.get("swing_left", 3)), int(cfg.get("swing_right", 3))
