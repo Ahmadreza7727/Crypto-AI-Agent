@@ -428,10 +428,18 @@ def strategy_vote(name, row, prev, settings):
     vol_sma = float(row["VOL_SMA20"]) if pd.notna(row["VOL_SMA20"]) else 0
 
     if name == "ema_rsi_macd":
-        if price > ema20 > ema50 and rsi >= float(settings.get("long_rsi_min", 52)) and macd > macd_signal:
-            return 1, "EMA trend + RSI + MACD bullish"
-        if price < ema20 < ema50 and rsi <= float(settings.get("short_rsi_max", 48)) and macd < macd_signal:
-            return -1, "EMA trend + RSI + MACD bearish"
+        if (
+            price > ema20 > ema50
+            and float(settings.get("long_rsi_min", 52)) <= rsi <= float(settings.get("long_rsi_max", 68))
+            and macd > macd_signal
+        ):
+            return 1, "EMA trend + bounded RSI + MACD bullish"
+        if (
+            price < ema20 < ema50
+            and float(settings.get("short_rsi_min", 32)) <= rsi <= float(settings.get("short_rsi_max", 48))
+            and macd < macd_signal
+        ):
+            return -1, "EMA trend + bounded RSI + MACD bearish"
         return 0, "EMA/RSI/MACD conditions not aligned"
 
     if name == "breakout_volume":
@@ -571,6 +579,7 @@ def analyze_one(market, symbol, timeframe, cfg):
         "symbol": f"{symbol}/USDT",
         "timeframe": timeframe,
         "price": round(price, 10),
+        "candle_open": round(float(row["open"]), 10),
         "candle_time": row["time"].isoformat(),
         "indicators": {
             "rsi": round(float(row["RSI"]), 2),
@@ -595,35 +604,39 @@ def analyze_one(market, symbol, timeframe, cfg):
 
 
 def apply_multi_timeframe_filter(results, cfg):
-    """Only permit 15m entries aligned with 1h; 5m must also align with 15m.
-    4h is context only and never emits an entry signal.
-    """
-    by_key = {
-        (r["market"], r["symbol"]): {}
-        for r in results
-    }
+    """Apply 1h/15m alignment plus optional 4h, VWAP and candle-quality vetoes."""
+    by_key = {}
     for result in results:
         by_key.setdefault((result["market"], result["symbol"]), {})[
             result["timeframe"]
         ] = result
 
-    for key, frames in by_key.items():
+    filters = cfg.get("entry_filters", {})
+    require_4h = bool(filters.get("require_4h_alignment", False))
+    require_vwap = bool(filters.get("require_vwap_alignment", False))
+    require_candle = bool(filters.get("require_candle_confirmation", False))
+
+    for frames in by_key.values():
         one_hour = frames.get("1h")
         fifteen = frames.get("15m")
+        four_hour = frames.get("4h")
 
-        # The 1h chart defines direction; it is context, never an entry trigger.
-        if one_hour:
-            one_hour["context_only"] = True
-            one_hour["signal"] = "CONTEXT_ONLY"
-            one_hour["trade_plan"] = build_trade_plan(
-                "WAIT", one_hour["market"], one_hour["price"],
-                one_hour["indicators"]["atr"], cfg
-            )
+        # Higher timeframes provide context and never create entry signals.
+        for context in (one_hour, four_hour):
+            if context:
+                context["context_only"] = True
+                context["signal"] = "CONTEXT_ONLY"
+                context["trade_plan"] = build_trade_plan(
+                    "WAIT", context["market"], context["price"],
+                    context["indicators"]["atr"], cfg
+                )
 
         for tf in ("15m", "5m"):
             item = frames.get(tf)
             if not item or item.get("direction") == "WAIT":
                 continue
+
+            reasons = []
             required = [one_hour]
             if tf == "5m":
                 required.append(fifteen)
@@ -634,30 +647,47 @@ def apply_multi_timeframe_filter(results, cfg):
                 for ref in required
             )
             if not aligned:
+                reasons.append("higher-timeframe direction mismatch")
+
+            direction = item.get("direction")
+            if require_4h and (
+                four_hour is None
+                or four_hour.get("direction") not in ("LONG", "SHORT")
+                or four_hour.get("direction") != direction
+            ):
+                reasons.append("4h context is not aligned")
+
+            if require_vwap:
+                vwap = item.get("indicators", {}).get("vwap20")
+                price = float(item.get("price", 0))
+                if vwap is None or (
+                    direction == "LONG" and price <= float(vwap)
+                ) or (
+                    direction == "SHORT" and price >= float(vwap)
+                ):
+                    reasons.append("price is not aligned with rolling VWAP")
+
+            if require_candle:
+                candle_open = item.get("candle_open")
+                price = float(item.get("price", 0))
+                if candle_open is None or (
+                    direction == "LONG" and price <= float(candle_open)
+                ) or (
+                    direction == "SHORT" and price >= float(candle_open)
+                ):
+                    reasons.append("15m/5m candle confirmation failed")
+
+            if reasons:
                 item["direction"] = "WAIT"
                 item["signal"] = "WAIT"
                 item["trade_plan"] = build_trade_plan(
                     "WAIT", item["market"], item["price"], item["indicators"]["atr"], cfg
                 )
-                item["filter_reason"] = (
-                    "Entry blocked: timeframe direction is not aligned "
-                    "with the required higher-timeframe trend."
-                )
+                item["filter_reason"] = "Entry blocked: " + "; ".join(reasons) + "."
             else:
                 item["filter_reason"] = (
-                    "Aligned with 1h trend"
-                    if tf == "15m"
-                    else "Aligned with both 1h trend and 15m setup"
+                    "Aligned with 1h trend and enabled 4h/VWAP/candle filters"
                 )
-
-        four_hour = frames.get("4h")
-        if four_hour:
-            four_hour["context_only"] = True
-            four_hour["signal"] = "CONTEXT_ONLY"
-            four_hour["trade_plan"] = build_trade_plan(
-                "WAIT", four_hour["market"], four_hour["price"],
-                four_hour["indicators"]["atr"], cfg
-            )
     return results
 
 
