@@ -58,6 +58,26 @@ class BacktestCoreTests(unittest.TestCase):
         self.assertIsNone(metrics["win_rate_pct"])
         self.assertIsNone(metrics["expectancy_r"])
 
+    def test_three_profiles_keep_same_risk_budget(self):
+        import main
+        base = main.load_config()
+        profiles = dict(main.strategy_profiles(base))
+        self.assertEqual(set(profiles), {"strict", "balanced", "opportunity"})
+        risk_settings = [profiles[name]["risk"] for name in profiles]
+        self.assertEqual(risk_settings[0], risk_settings[1])
+        self.assertEqual(risk_settings[1], risk_settings[2])
+
+    def test_profiles_have_distinct_filter_strictness(self):
+        import main
+        profiles = dict(main.strategy_profiles(main.load_config()))
+        self.assertEqual(profiles["strict"]["scanner"]["min_strategy_votes"], 2)
+        self.assertTrue(profiles["strict"]["entry_filters"]["require_vwap_alignment"])
+        self.assertFalse(profiles["balanced"]["entry_filters"]["require_vwap_alignment"])
+        self.assertLess(
+            profiles["opportunity"]["strategies"]["breakout_volume"]["volume_multiplier"],
+            profiles["balanced"]["strategies"]["breakout_volume"]["volume_multiplier"]
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
