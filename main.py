@@ -630,6 +630,7 @@ def analyze_one(market, symbol, timeframe, cfg, raw_data=None):
         "market": market,
         "symbol": f"{symbol}/USDT",
         "timeframe": timeframe,
+        "market_regime": regime,
         "price": round(price, 10),
         "candle_open": round(float(row["open"]), 10),
         "candle_time": row["time"].isoformat(),
@@ -640,6 +641,7 @@ def analyze_one(market, symbol, timeframe, cfg, raw_data=None):
             "macd": round(float(row["MACD"]), 10),
             "macd_signal": round(float(row["MACD_SIGNAL"]), 10),
             "atr": round(atr, 10),
+            "adx": round(float(row["ADX"]), 2),
             "vwap20": round(float(row["VWAP20"]), 10) if pd.notna(row["VWAP20"]) else None
         },
         "strategy_votes": {
