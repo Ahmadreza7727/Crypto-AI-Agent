@@ -846,7 +846,8 @@ def send_telegram_alerts(results):
             f"WEEX {item['market']} {item['symbol']} {item['timeframe']} "
             f"{item['signal']} | {item.get('profile_label_fa', item.get('profile'))} | اعتبار: {item.get('signal_quality', 'نامشخص')}\nEntry: {plan['entry']}\n"
             f"Stop: {plan['stop_loss']}\nTarget: {plan['take_profit']}\n"
-            f"Risk: {plan['risk_amount_usdt']} USDT\n"
+            f"Risk incl. est. fees/slippage: {plan.get('estimated_all_in_risk_usdt', plan['risk_amount_usdt'])} USDT\n"
+            f"Regime: {item.get('market_regime', 'نامشخص')}\n"
             "Analysis only — place orders manually."
         )
         try:
@@ -1006,7 +1007,7 @@ def main():
             "buy": sum(x.get("profile") == name and x.get("signal") == "BUY" for x in entry_results),
             "short": sum(x.get("profile") == name and x.get("signal") == "SHORT" for x in entry_results),
         }
-        for name in ("strict", "balanced", "opportunity")
+        for name in ("strict", "balanced", "opportunity", "regime_aware")
     }
     context_count = sum(
         item.get("timeframe") in ("1h", "4h")
@@ -1015,7 +1016,7 @@ def main():
 
     report = {
         "version": "6.1",
-        "signal_profiles": ["strict", "balanced", "opportunity"],
+        "signal_profiles": ["strict", "balanced", "opportunity", "regime_aware"],
         "signal_quality_is_probability": False,
         "exchange": "WEEX",
         "generated_at": timestamp.isoformat(),
