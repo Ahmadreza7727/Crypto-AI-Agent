@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 import pandas as pd
 
 import main as agent
+from price_action_strategy import evaluate_price_action_setup
 
 
 def fetch_history(market, symbol, timeframe, limit, cfg):
@@ -604,6 +605,132 @@ def simulate_period(market, df15, df1h, df4h, cfg, start_index, end_index, fee_r
     return trades
 
 
+def simulate_price_action_period(market, df15, df1h, df5m, df4h, cfg, start_index, end_index, fee_rate_pct, slippage_pct, funding_rates=None):
+    """Replay the same closed-candle PA setup engine used by the live scanner."""
+    risk_cfg = cfg["risk"]
+    capital = float(risk_cfg.get("capital_usdt", 250))
+    risk_pct = float(risk_cfg.get("risk_per_trade_pct", 1.0))
+    max_leverage = float(risk_cfg.get("planning_max_leverage", 1.0))
+    fee_rate = float(fee_rate_pct) / 100.0
+    slippage = float(slippage_pct) / 100.0
+    risk_budget = capital * risk_pct / 100.0
+    max_hold_bars = max(1, int(float(cfg.get("backtest", {}).get("max_holding_hours", 24)) * 4))
+    times15 = (df15["time"].astype("int64") // 1_000_000).tolist()
+    times1h = (df1h["time"].astype("int64") // 1_000_000).tolist()
+    times5m = (df5m["time"].astype("int64") // 1_000_000).tolist()
+    times4h = (df4h["time"].astype("int64") // 1_000_000).tolist()
+    setup_cfg = cfg.get("price_action_strategy", {})
+    trades = []
+    i = max(40, int(start_index))
+    stop_at = min(int(end_index), len(df15))
+
+    while i < stop_at - 1:
+        decision_ms = times15[i] + 900_000
+        hour_index = bisect.bisect_right(
+            [x + 3_600_000 for x in times1h], decision_ms
+        ) - 1
+        four_hour_index = bisect.bisect_right(
+            [x + 14_400_000 for x in times4h], decision_ms
+        ) - 1
+        five_minute_index = bisect.bisect_right(
+            [x + 300_000 for x in times5m], decision_ms
+        ) - 1
+        if hour_index < 29 or four_hour_index < 0 or five_minute_index < 1:
+            i += 1
+            continue
+
+        # Bounded trailing windows keep replay efficient and ensure the setup
+        # function can only see candles that were closed at the decision time.
+        pa_result = evaluate_price_action_setup(
+            df15.iloc[max(0, i - 179):i + 1],
+            df1h.iloc[max(0, hour_index - 119):hour_index + 1],
+            df5m.iloc[max(0, five_minute_index - 2):five_minute_index + 1],
+            df4h.iloc[max(0, four_hour_index - 79):four_hour_index + 1],
+            setup_cfg
+        )
+        direction = pa_result.get("direction")
+        if direction not in ("LONG", "SHORT") or (market == "SPOT" and direction == "SHORT"):
+            i += 1
+            continue
+
+        entry_index = i + 1
+        raw_entry = float(df15.iloc[entry_index]["open"])
+        if not math.isfinite(raw_entry) or raw_entry <= 0:
+            i += 1
+            continue
+        entry = raw_entry * (1 + slippage) if direction == "LONG" else raw_entry * (1 - slippage)
+        stop = float(pa_result.get("stop_reference", 0))
+        target = float(pa_result.get("target_reference", 0))
+        if direction == "LONG" and not (0 < stop < entry < target):
+            i += 1
+            continue
+        if direction == "SHORT" and not (0 < target < entry < stop):
+            i += 1
+            continue
+
+        risk_per_unit = all_in_risk_per_unit(entry, stop, fee_rate, slippage)
+        quantity = min(risk_budget / risk_per_unit, (capital * max_leverage) / entry)
+        actual_risk = quantity * risk_per_unit
+        if quantity <= 0 or actual_risk <= 0:
+            i += 1
+            continue
+
+        last_exit_index = min(entry_index + max_hold_bars - 1, stop_at - 1)
+        exit_price = None
+        exit_reason = "TIME"
+        exit_index = last_exit_index
+        for j in range(entry_index, last_exit_index + 1):
+            bar = df15.iloc[j]
+            hit_price, reason = resolve_bar_exit(
+                direction, float(bar["high"]), float(bar["low"]), stop, target
+            )
+            if reason:
+                exit_price, exit_reason, exit_index = hit_price, reason, j
+                break
+        if exit_price is None:
+            exit_price = float(df15.iloc[exit_index]["close"])
+
+        executed_exit = exit_price * (1 - slippage) if direction == "LONG" else exit_price * (1 + slippage)
+        gross_pnl = ((executed_exit - entry) if direction == "LONG" else (entry - executed_exit)) * quantity
+        fees = (entry + executed_exit) * quantity * fee_rate
+        entry_time_ms = int(df15.iloc[entry_index]["time"].value // 1_000_000)
+        exit_time_ms = int(df15.iloc[exit_index]["time"].value // 1_000_000) + 900_000
+        funding_fee = funding_cost_for_trade(direction, quantity, entry_time_ms, exit_time_ms, funding_rates)
+        net_pnl = gross_pnl - fees - funding_fee
+        ob = pa_result.get("order_block") or {}
+        trades.append({
+            "profile": "price_action",
+            "direction": direction,
+            "market_regime": "price_action_structure",
+            "signal_quality_score": 70 if ob else 60,
+            "signal_quality": "PA_CONFIRMED",
+            "setup_type": (pa_result.get("setup") or {}).get("setup", "unknown"),
+            "setup_reason": pa_result.get("reason"),
+            "structure_1h": pa_result.get("structure_1h"),
+            "structure_4h": pa_result.get("structure_4h"),
+            "order_block_candidate": bool(ob),
+            "signal_time": df15.iloc[i]["time"].isoformat(),
+            "entry_time": df15.iloc[entry_index]["time"].isoformat(),
+            "exit_time": df15.iloc[exit_index]["time"].isoformat(),
+            "entry_price": round(entry, 10),
+            "exit_price": round(executed_exit, 10),
+            "stop_loss": round(stop, 10),
+            "take_profit": round(target, 10),
+            "quantity": round(quantity, 10),
+            "actual_initial_risk_usdt": round(actual_risk, 6),
+            "gross_pnl_usdt": round(gross_pnl, 6),
+            "estimated_fees_usdt": round(fees, 6),
+            "funding_fee_usdt": round(funding_fee, 6),
+            "net_pnl_usdt": round(net_pnl, 6),
+            "r_multiple": round(net_pnl / actual_risk, 6),
+            "exit_reason": exit_reason,
+            "holding_hours": round(max(0.25, (exit_index - entry_index + 1) * 0.25), 3),
+        })
+        i = exit_index + 1
+
+    return trades
+
+
 def summarize_trades(trades):
     returns = [float(item["r_multiple"]) for item in trades]
     wins = [item for item in trades if item["net_pnl_usdt"] > 0]
@@ -936,7 +1063,10 @@ def run_backtest(cfg, symbols=None, markets=None, days=None):
     limit15 = days * 96 + 60
     limit1h = days * 24 + 60
     limit4h = days * 6 + 60
+    limit5m = days * 288 + 60
     reports = []
+    price_action_reports = []
+    price_action_portfolio_candidates = []
     errors = []
     alert_cfg = cfg.get("telegram", {})
     alert_profile = str(alert_cfg.get("alert_profile", "regime_aware"))
@@ -955,9 +1085,11 @@ def run_backtest(cfg, symbols=None, markets=None, days=None):
                 print(f"[BACKTEST] Loading {market} {symbol} history...", flush=True)
                 raw15 = fetch_history(market, symbol, "15m", limit15, cfg)
                 raw1h = fetch_history(market, symbol, "1h", limit1h, cfg)
+                raw5m = fetch_history(market, symbol, "5m", limit5m, cfg)
                 raw4h = fetch_history(market, symbol, "4h", limit4h, cfg)
                 df15 = agent.calculate_indicators(raw15)
                 df1h = agent.calculate_indicators(raw1h)
+                df5m = agent.calculate_indicators(raw5m)
                 df4h = agent.calculate_indicators(raw4h)
                 history_start = df15["time"].iloc[0]
                 history_end = df15["time"].iloc[-1]
@@ -979,6 +1111,29 @@ def run_backtest(cfg, symbols=None, markets=None, days=None):
                 split = int(len(df15) * 0.70)
                 if split <= 60 or len(df15) - split < 60:
                     raise ValueError("Not enough candles for a 70/30 chronological split")
+
+                pa_in_sample = simulate_price_action_period(
+                    market, df15, df1h, df5m, df4h, cfg, 40, split,
+                    fee_rate_pct, slippage_pct, funding_rates
+                )
+                pa_out_of_sample = simulate_price_action_period(
+                    market, df15, df1h, df5m, df4h, cfg, split, len(df15),
+                    fee_rate_pct, slippage_pct, funding_rates
+                )
+                for trade in pa_in_sample + pa_out_of_sample:
+                    trade["market"] = market
+                    trade["symbol"] = f"{symbol}/USDT"
+                price_action_reports.append({
+                    "market": market,
+                    "symbol": f"{symbol}/USDT",
+                    "candles_5m": len(df5m),
+                    "in_sample": summarize_trades(pa_in_sample),
+                    "out_of_sample": summarize_trades(pa_out_of_sample),
+                    "in_sample_trades": pa_in_sample,
+                    "out_of_sample_trades": pa_out_of_sample,
+                })
+                for trade in pa_out_of_sample:
+                    price_action_portfolio_candidates.append(dict(trade))
 
                 for profile_name, profile_cfg in agent.strategy_profiles(cfg):
                     in_sample_trades = simulate_period(
@@ -1062,12 +1217,13 @@ def run_backtest(cfg, symbols=None, markets=None, days=None):
     alert_profile = str(alert_cfg.get("alert_profile", "regime_aware"))
     minimum_quality = str(alert_cfg.get("minimum_signal_quality", "MEDIUM"))
     portfolio = simulate_portfolio(portfolio_candidates, cfg)
+    price_action_portfolio = simulate_portfolio(price_action_portfolio_candidates, cfg)
     alert_filtered_summary = summarize_trades(portfolio_candidates)
     timestamp = datetime.now(timezone.utc)
     out_dir = os.path.join(agent.REPORT_DIR, "backtest")
     os.makedirs(out_dir, exist_ok=True)
     report = {
-        "version": "1.5",
+        "version": "1.6",
         "profiles_tested": ["strict", "balanced", "opportunity", "regime_aware"],
         "generated_at": timestamp.isoformat(),
         "method": "Closed 15m signal aligned with latest fully closed 1h context; profile-specific filters and regime routing; next-15m-open entry; stop-first intrabar handling; fees, slippage and historical futures funding included",
@@ -1080,6 +1236,7 @@ def run_backtest(cfg, symbols=None, markets=None, days=None):
             "max_holding_hours": float(bt_cfg.get("max_holding_hours", 24)),
             "same_bar_stop_and_target": "stop assumed first (conservative)",
             "entry_filters": cfg.get("entry_filters", {}),
+            "price_action_replay": "Same deterministic closed-candle setup engine as scanner; 15m decision, latest fully closed 1h/4h structure and 5m trigger; next 15m open entry; shared stop-first, fee, slippage, funding and 24h max-hold assumptions.",
             "funding_fees_included_for_futures": True,
             "funding_source": "WEEX historical /capi/v3/market/fundingRate; actual settlement timestamps, rates and mark prices",
             "funding_fees_included_for_spot": False,
@@ -1093,6 +1250,16 @@ def run_backtest(cfg, symbols=None, markets=None, days=None):
         },
         "results": reports,
         "profile_aggregates": aggregate_profile_results(reports, "out_of_sample"),
+        "price_action_results": price_action_reports,
+        "price_action_out_of_sample": summarize_trades([
+            trade for item in price_action_reports for trade in item["out_of_sample_trades"]
+        ]),
+        "price_action_portfolio_simulation": {
+            "metrics": price_action_portfolio["metrics"],
+            "monthly_breakdown": price_action_portfolio["monthly_breakdown"],
+            "settings": price_action_portfolio["settings"],
+            "scope": "Separate shared-capital portfolio simulation for price-action-only candidates."
+        },
         "alert_path_validation": {
             "profile": alert_profile,
             "timeframe": "15m primary setup only",
@@ -1110,7 +1277,7 @@ def run_backtest(cfg, symbols=None, markets=None, days=None):
             "scope": "One shared configured capital pool with chronological entries/exits, concurrent-position cap, gross-exposure cap, same-base-asset exclusion across Spot/Futures and shared realized daily-loss limit. No cross-asset correlation, mark-to-market or liquidation model."
         },
         "errors": errors,
-        "warning": "Research estimate only. A 70/30 chronological split is not proof of future profitability. The 5m secondary alert path and point-in-time news filter are not included in this historical simulation. Verify actual exchange fees, funding, slippage and contract rules.",
+        "warning": "Research estimate only. A 70/30 chronological split is not proof of future profitability. Price-action replay uses the same closed-candle scanner engine but remains heuristic; order-block output is contextual candidate metadata, not proof of a valid institutional order block. Point-in-time news filtering is not included. Verify actual exchange fees, funding, slippage and contract rules.",
     }
 
     stamp = timestamp.strftime("%Y%m%d_%H%M%S")
@@ -1121,7 +1288,8 @@ def run_backtest(cfg, symbols=None, markets=None, days=None):
         json.dump(report, handle, indent=2, ensure_ascii=False)
 
     columns = [
-        "profile", "market", "symbol", "period", "direction", "signal_time", "entry_time",
+        "profile", "market", "symbol", "period", "direction", "setup_type", "setup_reason",
+        "structure_1h", "structure_4h", "order_block_candidate", "signal_time", "entry_time",
         "exit_time", "entry_price", "exit_price", "stop_loss", "take_profit",
         "indicator_confirmation_score", "indicator_confirmation_out_of", "indicator_confirmation_label",
         "quantity", "actual_initial_risk_usdt", "gross_pnl_usdt",
@@ -1135,6 +1303,16 @@ def run_backtest(cfg, symbols=None, markets=None, days=None):
             for period in ("in_sample", "out_of_sample"):
                 for trade in result[f"{period}_trades"]:
                     writer.writerow({
+                        "market": result["market"],
+                        "symbol": result["symbol"],
+                        "period": period,
+                        **trade
+                    })
+        for result in price_action_reports:
+            for period in ("in_sample", "out_of_sample"):
+                for trade in result[f"{period}_trades"]:
+                    writer.writerow({
+                        "profile": "price_action",
                         "market": result["market"],
                         "symbol": result["symbol"],
                         "period": period,
@@ -1190,6 +1368,8 @@ def main():
             "OOS profit factor:", item["out_of_sample"]["profit_factor"],
             "OOS max DD (R):", item["out_of_sample"]["max_drawdown_r"]
         )
+    print("Price-action OOS:", json.dumps(report.get("price_action_out_of_sample", {}), ensure_ascii=False))
+    print("Price-action portfolio:", json.dumps(report.get("price_action_portfolio_simulation", {}).get("metrics", {}), ensure_ascii=False))
     print("JSON:", report["json_report"])
     print("CSV:", report["csv_report"])
     print("Portfolio simulation:", json.dumps(report.get("portfolio_simulation", {}).get("metrics", {}), ensure_ascii=False))
