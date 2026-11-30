@@ -64,10 +64,12 @@ def _candle_confirmation(row, previous, direction):
 
 
 def _find_break_retest(rows, cfg):
+    """Find a closed-candle break/retest with measurable displacement and retest structure."""
     left = int(cfg.get("swing_left", 3))
     right = int(cfg.get("swing_right", 3))
     if len(rows) < 40:
         return None
+    # Exclude the most recent right bars so every swing used as a level is confirmed.
     highs = _pivots(rows[:-right], "high", left, right)
     lows = _pivots(rows[:-right], "low", left, right)
     if not highs or not lows:
@@ -79,40 +81,101 @@ def _find_break_retest(rows, cfg):
         atr = sum(recent_ranges) / max(len(recent_ranges), 1)
     if atr <= 0:
         return None
+
     tolerance_atr = float(cfg.get("retest_tolerance_atr", 0.30))
     max_age = int(cfg.get("break_max_age_bars", 12))
+    min_break_atr = float(cfg.get("min_break_distance_atr", 0.10))
+    min_break_body = float(cfg.get("min_break_body_ratio", 0.45))
+    min_volume_ratio = float(cfg.get("min_break_volume_ratio", 1.10))
     search_start = max(1, current - max_age)
     candidates = []
-    # Only use pivots confirmed before the breakout candle.
-    for direction, pivots, key in (("LONG", highs, "high"), ("SHORT", lows, "low")):
+
+    for direction, pivots in (("LONG", highs), ("SHORT", lows)):
         for pivot in pivots:
             level = pivot["price"]
-            for break_i in range(max(search_start, pivot["index"] + right + 1), current):
+            first_break = max(search_start, pivot["index"] + right + 1)
+            for break_i in range(first_break, current - 1):
                 prior_close = _v(rows[break_i - 1], "close")
-                break_close = _v(rows[break_i], "close")
-                crossed = prior_close <= level and break_close > level if direction == "LONG" else prior_close >= level and break_close < level
+                break_row = rows[break_i]
+                break_close = _v(break_row, "close")
+                crossed = (
+                    prior_close <= level and break_close >= level + atr * min_break_atr
+                    if direction == "LONG"
+                    else prior_close >= level and break_close <= level - atr * min_break_atr
+                )
                 if not crossed:
                     continue
-                # A retest must occur after the break and before the final closed candle.
-                retest_slice = rows[break_i + 1:current]
-                if not retest_slice:
+
+                # Demand a decisive breakout candle, not a wick-only level sweep.
+                o = _v(break_row, "open")
+                h = _v(break_row, "high")
+                low = _v(break_row, "low")
+                span = max(h - low, 1e-12)
+                body_ratio = abs(break_close - o) / span
+                close_location = (break_close - low) / span
+                if direction == "LONG":
+                    decisive = break_close > o and body_ratio >= min_break_body and close_location >= 0.70
+                else:
+                    decisive = break_close < o and body_ratio >= min_break_body and close_location <= 0.30
+                if not decisive:
                     continue
-                retest = any(
-                    _v(x, "low" if direction == "LONG" else "high") <= level + atr * tolerance_atr
-                    and _v(x, "high" if direction == "LONG" else "low") >= level - atr * tolerance_atr
-                    for x in retest_slice
-                )
-                if not retest:
+
+                volumes = [_v(x, "volume") for x in rows[max(0, break_i - 20):break_i]]
+                volumes = [v for v in volumes if v > 0]
+                break_volume = _v(break_row, "volume")
+                if volumes and break_volume > 0:
+                    baseline = sorted(volumes)[len(volumes) // 2]
+                    if baseline > 0 and break_volume < baseline * min_volume_ratio:
+                        continue
+
+                # A retest must occur after the breakout and before the signal candle.
+                retest_rows = []
+                for retest_i in range(break_i + 1, current):
+                    candle = rows[retest_i]
+                    candle_low, candle_high = _v(candle, "low"), _v(candle, "high")
+                    intersects = (
+                        candle_low <= level + atr * tolerance_atr
+                        and candle_high >= level - atr * tolerance_atr
+                    )
+                    if not intersects:
+                        continue
+                    retest_close = _v(candle, "close")
+                    # Reject retests that have already closed decisively through the level.
+                    if direction == "LONG" and retest_close < level - atr * tolerance_atr:
+                        continue
+                    if direction == "SHORT" and retest_close > level + atr * tolerance_atr:
+                        continue
+                    retest_rows.append((retest_i, candle))
+
+                if not retest_rows:
                     continue
                 close = _v(rows[-1], "close")
-                held = close > level if direction == "LONG" else close < level
+                held = (
+                    close >= level + atr * 0.03
+                    if direction == "LONG"
+                    else close <= level - atr * 0.03
+                )
                 confirmed = _candle_confirmation(rows[-1], rows[-2], direction)
-                if held and confirmed:
-                    candidates.append({
-                        "direction": direction, "level": level, "break_index": break_i,
-                        "age_bars": current - break_i, "atr": atr,
-                        "setup": "break_retest_rejection"
-                    })
+                if not (held and confirmed):
+                    continue
+
+                retest_extreme = (
+                    min(_v(candle, "low") for _, candle in retest_rows)
+                    if direction == "LONG"
+                    else max(_v(candle, "high") for _, candle in retest_rows)
+                )
+                candidates.append({
+                    "direction": direction,
+                    "level": level,
+                    "break_index": break_i,
+                    "age_bars": current - break_i,
+                    "atr": atr,
+                    "retest_indices": [idx for idx, _ in retest_rows],
+                    "retest_extreme": retest_extreme,
+                    "break_body_ratio": round(body_ratio, 4),
+                    "break_volume_ratio": round(break_volume / baseline, 4) if volumes and break_volume > 0 and baseline > 0 else None,
+                    "setup": "break_retest_rejection",
+                })
     if not candidates:
         return None
     return max(candidates, key=lambda x: x["break_index"])
@@ -175,13 +238,25 @@ def evaluate_price_action_setup(rows_15m, rows_1h=None, rows_5m=None, rows_4h=No
                     "candidate_direction": direction, "structure_1h": trend_1h,
                     "structure_4h": trend_4h, "setup": setup}
     entry = _v(rows_15m[-1], "close")
-    recent_lows = [_v(x, "low") for x in rows_15m[-4:]]
-    recent_highs = [_v(x, "high") for x in rows_15m[-4:]]
     buffer = setup["atr"] * float(cfg.get("stop_buffer_atr", 0.15))
-    stop = min(recent_lows) - buffer if direction == "LONG" else max(recent_highs) + buffer
+    retest_extreme = float(setup["retest_extreme"])
+    stop = retest_extreme - buffer if direction == "LONG" else retest_extreme + buffer
     risk = abs(entry - stop)
-    if risk <= 0:
-        return {"ready": True, "direction": "WAIT", "reason": "invalid_stop_distance"}
+    min_stop_atr = float(cfg.get("min_stop_atr", 0.35))
+    max_stop_atr = float(cfg.get("max_stop_atr", 2.50))
+    if direction == "LONG" and not stop < setup["level"] < entry:
+        return {"ready": True, "direction": "WAIT", "reason": "long_retest_stop_or_level_invalid",
+                "candidate_direction": direction, "structure_1h": trend_1h,
+                "structure_4h": trend_4h, "setup": setup}
+    if direction == "SHORT" and not entry < setup["level"] < stop:
+        return {"ready": True, "direction": "WAIT", "reason": "short_retest_stop_or_level_invalid",
+                "candidate_direction": direction, "structure_1h": trend_1h,
+                "structure_4h": trend_4h, "setup": setup}
+    if risk <= 0 or risk < setup["atr"] * min_stop_atr or risk > setup["atr"] * max_stop_atr:
+        return {"ready": True, "direction": "WAIT", "reason": "structural_stop_distance_out_of_bounds",
+                "candidate_direction": direction, "structure_1h": trend_1h,
+                "structure_4h": trend_4h, "setup": setup,
+                "stop_distance_atr": round(risk / setup["atr"], 4)}
     rr = float(cfg.get("risk_reward_ratio", 2.0))
     target = entry + risk * rr if direction == "LONG" else entry - risk * rr
     ob = _order_block(rows_15m, setup, cfg)
