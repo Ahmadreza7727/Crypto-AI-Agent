@@ -17,7 +17,10 @@ import pandas as pd
 
 import main as agent
 from price_action_strategy import evaluate_price_action_setup
-from strategy_lab import evaluate_liquidity_sweep
+from strategy_lab import (
+    evaluate_liquidity_sweep, evaluate_trend_pullback,
+    evaluate_range_reversion, evaluate_volatility_expansion,
+)
 
 
 def fetch_history(market, symbol, timeframe, limit, cfg):
@@ -1085,7 +1088,10 @@ def run_backtest(cfg, symbols=None, markets=None, days=None):
     price_action_reports = []
     price_action_portfolio_candidates = []
     strategy_lab_reports = []
-    strategy_lab_portfolio_candidates = []
+    strategy_lab_portfolio_candidates = {
+        "liquidity_sweep": [], "trend_pullback": [],
+        "range_reversion": [], "volatility_expansion": [],
+    }
     errors = []
     alert_cfg = cfg.get("telegram", {})
     alert_profile = str(alert_cfg.get("alert_profile", "regime_aware"))
@@ -1154,33 +1160,44 @@ def run_backtest(cfg, symbols=None, markets=None, days=None):
                 for trade in pa_out_of_sample:
                     price_action_portfolio_candidates.append(dict(trade))
 
-                # Independent candidate: liquidity sweep/reclaim. It shares the
-                # exact replay/fill/cost engine but never consumes legacy votes.
-                lab_setup_cfg = cfg.get("strategy_lab", {}).get("liquidity_sweep", {})
-                lab_in_sample = simulate_price_action_period(
-                    market, df15, df1h, df5m, df4h, cfg, 40, split,
-                    fee_rate_pct, slippage_pct, funding_rates,
-                    setup_evaluator=evaluate_liquidity_sweep,
-                    setup_cfg_override=lab_setup_cfg, strategy_name="liquidity_sweep"
-                )
-                lab_out_of_sample = simulate_price_action_period(
-                    market, df15, df1h, df5m, df4h, cfg, split, len(df15),
-                    fee_rate_pct, slippage_pct, funding_rates,
-                    setup_evaluator=evaluate_liquidity_sweep,
-                    setup_cfg_override=lab_setup_cfg, strategy_name="liquidity_sweep"
-                )
-                for trade in lab_in_sample + lab_out_of_sample:
-                    trade["market"] = market
-                    trade["symbol"] = f"{symbol}/USDT"
-                strategy_lab_reports.append({
-                    "strategy_id": "liquidity_sweep", "market": market,
-                    "symbol": f"{symbol}/USDT",
-                    "in_sample": summarize_trades(lab_in_sample),
-                    "out_of_sample": summarize_trades(lab_out_of_sample),
-                    "in_sample_trades": lab_in_sample,
-                    "out_of_sample_trades": lab_out_of_sample,
-                })
-                strategy_lab_portfolio_candidates.extend(dict(t) for t in lab_out_of_sample)
+                # Four independent candidates share the same replay assumptions,
+                # but each receives its own isolated OOS portfolio and report.
+                lab_cfg = cfg.get("strategy_lab", {})
+                lab_candidates = [
+                    ("liquidity_sweep", evaluate_liquidity_sweep),
+                    ("trend_pullback", evaluate_trend_pullback),
+                    ("range_reversion", evaluate_range_reversion),
+                    ("volatility_expansion", evaluate_volatility_expansion),
+                ]
+                if lab_cfg.get("enabled", True):
+                    for strategy_id, evaluator in lab_candidates:
+                        candidate_cfg = lab_cfg.get(strategy_id, {})
+                        in_trades = simulate_price_action_period(
+                            market, df15, df1h, df5m, df4h, cfg, 40, split,
+                            fee_rate_pct, slippage_pct, funding_rates,
+                            setup_evaluator=evaluator, setup_cfg_override=candidate_cfg,
+                            strategy_name=strategy_id
+                        )
+                        out_trades = simulate_price_action_period(
+                            market, df15, df1h, df5m, df4h, cfg, split, len(df15),
+                            fee_rate_pct, slippage_pct, funding_rates,
+                            setup_evaluator=evaluator, setup_cfg_override=candidate_cfg,
+                            strategy_name=strategy_id
+                        )
+                        for trade in in_trades + out_trades:
+                            trade["market"] = market
+                            trade["symbol"] = f"{symbol}/USDT"
+                        strategy_lab_reports.append({
+                            "strategy_id": strategy_id, "market": market,
+                            "symbol": f"{symbol}/USDT",
+                            "in_sample": summarize_trades(in_trades),
+                            "out_of_sample": summarize_trades(out_trades),
+                            "in_sample_trades": in_trades,
+                            "out_of_sample_trades": out_trades,
+                        })
+                        strategy_lab_portfolio_candidates[strategy_id].extend(
+                            dict(trade) for trade in out_trades
+                        )
 
                 for profile_name, profile_cfg in agent.strategy_profiles(cfg):
                     in_sample_trades = simulate_period(
@@ -1265,10 +1282,18 @@ def run_backtest(cfg, symbols=None, markets=None, days=None):
     minimum_quality = str(alert_cfg.get("minimum_signal_quality", "MEDIUM"))
     portfolio = simulate_portfolio(portfolio_candidates, cfg)
     price_action_portfolio = simulate_portfolio(price_action_portfolio_candidates, cfg)
-    strategy_lab_portfolio = simulate_portfolio(strategy_lab_portfolio_candidates, cfg)
-    strategy_lab_oos = summarize_trades([
-        trade for item in strategy_lab_reports for trade in item["out_of_sample_trades"]
-    ])
+    strategy_lab_portfolios = {
+        strategy_id: simulate_portfolio(trades, cfg)
+        for strategy_id, trades in strategy_lab_portfolio_candidates.items()
+    }
+    strategy_lab_oos = {
+        strategy_id: summarize_trades([
+            trade for item in strategy_lab_reports
+            if item["strategy_id"] == strategy_id
+            for trade in item["out_of_sample_trades"]
+        ])
+        for strategy_id in strategy_lab_portfolio_candidates
+    }
     alert_filtered_summary = summarize_trades(portfolio_candidates)
     timestamp = datetime.now(timezone.utc)
     out_dir = os.path.join(agent.REPORT_DIR, "backtest")
@@ -1304,15 +1329,18 @@ def run_backtest(cfg, symbols=None, markets=None, days=None):
         "price_action_results": price_action_reports,
         "strategy_lab": {
             "status": "research_only_not_promoted",
-            "candidate": "liquidity_sweep_reclaim",
+            "comparison": {
+                strategy_id: {
+                    "out_of_sample": strategy_lab_oos[strategy_id],
+                    "portfolio_simulation": {
+                        "metrics": strategy_lab_portfolios[strategy_id]["metrics"],
+                        "monthly_breakdown": strategy_lab_portfolios[strategy_id]["monthly_breakdown"],
+                        "settings": strategy_lab_portfolios[strategy_id]["settings"],
+                    },
+                } for strategy_id in strategy_lab_portfolios
+            },
             "results": strategy_lab_reports,
-            "out_of_sample": strategy_lab_oos,
-            "portfolio_simulation": {
-                "metrics": strategy_lab_portfolio["metrics"],
-                "monthly_breakdown": strategy_lab_portfolio["monthly_breakdown"],
-                "settings": strategy_lab_portfolio["settings"],
-                "scope": "Independent shared-capital portfolio for liquidity-sweep candidates only."
-            }
+            "methodology": "Each candidate is backtested independently on identical assets, periods, fills, fees, slippage, funding and risk constraints. Portfolios are isolated by strategy; do not combine candidate results."
         },
         "price_action_out_of_sample": summarize_trades([
             trade for item in price_action_reports for trade in item["out_of_sample_trades"]
@@ -1385,7 +1413,7 @@ def run_backtest(cfg, symbols=None, markets=None, days=None):
             for period in ("in_sample", "out_of_sample"):
                 for trade in result[f"{period}_trades"]:
                     writer.writerow({
-                        "profile": "liquidity_sweep",
+                        "profile": result["strategy_id"],
                         "market": result["market"],
                         "symbol": result["symbol"],
                         "period": period,
@@ -1409,8 +1437,9 @@ def run_backtest(cfg, symbols=None, markets=None, days=None):
             writer.writerow(decision)
         for decision in price_action_portfolio["decisions"]:
             writer.writerow(decision)
-        for decision in strategy_lab_portfolio["decisions"]:
-            writer.writerow(decision)
+        for strategy_portfolio in strategy_lab_portfolios.values():
+            for decision in strategy_portfolio["decisions"]:
+                writer.writerow(decision)
 
     report["json_report"] = json_path
     report["csv_report"] = csv_path
@@ -1446,8 +1475,7 @@ def main():
             "OOS max DD (R):", item["out_of_sample"]["max_drawdown_r"]
         )
     print("Price-action OOS:", json.dumps(report.get("price_action_out_of_sample", {}), ensure_ascii=False))
-    print("Strategy-lab liquidity-sweep OOS:", json.dumps(report.get("strategy_lab", {}).get("out_of_sample", {}), ensure_ascii=False))
-    print("Strategy-lab portfolio:", json.dumps(report.get("strategy_lab", {}).get("portfolio_simulation", {}).get("metrics", {}), ensure_ascii=False))
+    print("Strategy-lab comparison:", json.dumps(report.get("strategy_lab", {}).get("comparison", {}), ensure_ascii=False))
     print("Price-action portfolio:", json.dumps(report.get("price_action_portfolio_simulation", {}).get("metrics", {}), ensure_ascii=False))
     print("JSON:", report["json_report"])
     print("CSV:", report["csv_report"])
