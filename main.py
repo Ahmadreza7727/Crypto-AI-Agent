@@ -400,6 +400,16 @@ def calculate_indicators(df):
     ], axis=1).max(axis=1)
     df["ATR"] = tr.rolling(14).mean()
 
+    up_move = df["high"].diff()
+    down_move = -df["low"].diff()
+    plus_dm = up_move.where((up_move > down_move) & (up_move > 0), 0.0)
+    minus_dm = down_move.where((down_move > up_move) & (down_move > 0), 0.0)
+    atr_for_adx = tr.rolling(14).mean().replace(0, float("nan"))
+    plus_di = 100 * plus_dm.rolling(14).mean() / atr_for_adx
+    minus_di = 100 * minus_dm.rolling(14).mean() / atr_for_adx
+    dx = 100 * (plus_di - minus_di).abs() / (plus_di + minus_di).replace(0, float("nan"))
+    df["ADX"] = dx.rolling(14).mean()
+
     typical = (df["high"] + df["low"] + df["close"]) / 3
     vol_sum = df["volume"].rolling(20).sum()
     df["VWAP20"] = (typical * df["volume"]).rolling(20).sum() / vol_sum.replace(0, float("nan"))
@@ -796,10 +806,10 @@ def send_telegram_alerts(results):
 
 
 def strategy_profiles(base_cfg):
-    """Three parallel profiles; capital and risk controls stay identical."""
+    """Four profiles; regime-aware routing is evaluated alongside fixed profiles."""
     import copy
     profiles = []
-    for name, label in (("strict", "محافظه‌کارانه"), ("balanced", "متعادل"), ("opportunity", "فرصت‌محور")):
+    for name, label in (("strict", "محافظه‌کارانه"), ("balanced", "متعادل"), ("opportunity", "فرصت‌محور"), ("regime_aware", "هوشمندِ وضعیت بازار")):
         cfg = copy.deepcopy(base_cfg)
         cfg["profile"] = {"id": name, "label_fa": label}
         if name == "strict":
@@ -811,6 +821,10 @@ def strategy_profiles(base_cfg):
         if name == "opportunity":
             cfg["strategies"]["ema_rsi_macd"].update({"long_rsi_min": 48, "long_rsi_max": 72, "short_rsi_min": 28, "short_rsi_max": 52})
             cfg["strategies"]["breakout_volume"]["volume_multiplier"] = 1.2
+        if name == "regime_aware":
+            cfg["scanner"]["min_strategy_votes"] = 1
+            cfg["regime_routing"] = {"enabled": True, "adx_range_max": 18, "adx_trend_min": 25, "max_atr_pct": 2.5}
+            cfg["entry_filters"] = {"require_vwap_alignment": False, "require_candle_confirmation": False, "block_if_4h_opposed": False}
         profiles.append((name, cfg))
     return profiles
 
