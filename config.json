@@ -91,6 +91,6 @@
   "entry_filters": {
     "require_vwap_alignment": true,
     "require_candle_confirmation": true,
-    "block_if_4h_opposed": true
+    "block_if_4h_opposed": false
   }
 }
