@@ -386,8 +386,11 @@ def calculate_indicators(df):
     df = df.copy()
     close = df["close"]
 
-    df["EMA20"] = close.ewm(span=20, adjust=False).mean()
-    df["EMA50"] = close.ewm(span=50, adjust=False).mean()
+    # Trend stack: fast/medium/long EMAs and SMAs.
+    for span in (20, 50, 100, 200):
+        df[f"EMA{span}"] = close.ewm(span=span, adjust=False).mean()
+    for span in (20, 50, 100, 200):
+        df[f"SMA{span}"] = close.rolling(span, min_periods=span).mean()
 
     delta = close.diff()
     gain = delta.clip(lower=0)
@@ -403,6 +406,7 @@ def calculate_indicators(df):
     ema26 = close.ewm(span=26, adjust=False).mean()
     df["MACD"] = ema12 - ema26
     df["MACD_SIGNAL"] = df["MACD"].ewm(span=9, adjust=False).mean()
+    df["MACD_HIST"] = df["MACD"] - df["MACD_SIGNAL"]
 
     prev_close = close.shift(1)
     tr = pd.concat([
@@ -427,6 +431,11 @@ def calculate_indicators(df):
     df["VWAP20"] = (typical * df["volume"]).rolling(20).sum() / vol_sum.replace(0, float("nan"))
 
     df["VOL_SMA20"] = df["volume"].rolling(20).mean()
+    df["RELATIVE_VOLUME20"] = df["volume"] / df["VOL_SMA20"].replace(0, float("nan"))
+    signed_volume = df["volume"] * close.diff().apply(lambda x: 1 if x > 0 else (-1 if x < 0 else 0))
+    df["OBV"] = signed_volume.fillna(0).cumsum()
+    df["OBV_EMA20"] = df["OBV"].ewm(span=20, adjust=False).mean()
+    df["OBV_TREND"] = df["OBV"] - df["OBV_EMA20"]
     df["BB_MID"] = close.rolling(20).mean()
     bb_std = close.rolling(20).std()
     df["BB_UPPER"] = df["BB_MID"] + 2 * bb_std
@@ -435,6 +444,43 @@ def calculate_indicators(df):
     df["PREV_LOW20"] = df["low"].shift(1).rolling(20).min()
     return df
 
+
+
+
+def indicator_snapshot(row):
+    """JSON-safe, human-readable snapshot of complementary indicator context."""
+    def value(key, digits=8):
+        item = row.get(key)
+        return round(float(item), digits) if pd.notna(item) else None
+
+    close = value("close")
+    ema20, ema50, ema200 = value("EMA20"), value("EMA50"), value("EMA200")
+    sma50, sma200 = value("SMA50"), value("SMA200")
+    if close is not None and ema20 is not None and ema50 is not None:
+        trend = "bullish" if close > ema20 > ema50 else (
+            "bearish" if close < ema20 < ema50 else "mixed"
+        )
+    else:
+        trend = "unknown"
+    macd_hist = value("MACD_HIST")
+    obv_trend = value("OBV_TREND")
+    return {
+        "rsi_14": value("RSI", 2),
+        "ema_20": ema20, "ema_50": ema50, "ema_100": value("EMA100"),
+        "ema_200": ema200,
+        "sma_20": value("SMA20"), "sma_50": sma50,
+        "sma_100": value("SMA100"), "sma_200": sma200,
+        "trend_stack": trend,
+        "price_vs_ema200": ("above" if close > ema200 else "below") if close is not None and ema200 is not None else "unavailable",
+        "price_vs_sma200": ("above" if close > sma200 else "below") if close is not None and sma200 is not None else "unavailable",
+        "macd": value("MACD"), "macd_signal": value("MACD_SIGNAL"),
+        "macd_histogram": macd_hist,
+        "macd_momentum": ("bullish" if macd_hist > 0 else "bearish" if macd_hist < 0 else "flat") if macd_hist is not None else "unavailable",
+        "atr_14": value("ATR"), "adx_14": value("ADX", 2),
+        "vwap_20": value("VWAP20"),
+        "relative_volume_20": value("RELATIVE_VOLUME20", 2),
+        "obv": value("OBV"), "obv_trend": ("rising" if obv_trend > 0 else "falling" if obv_trend < 0 else "flat") if obv_trend is not None else "unavailable",
+    }
 
 def strategy_vote(name, row, prev, settings):
     if not settings.get("enabled", True):
@@ -608,11 +654,7 @@ def analyze_one(market, symbol, timeframe, cfg, raw_data=None):
                 "timeframe": timeframe, "market_regime": regime,
                 "price": round(price, 10), "candle_open": round(float(row["open"]), 10),
                 "candle_time": row["time"].isoformat(),
-                "indicators": {"rsi": round(float(row["RSI"]), 2), "ema20": round(float(row["EMA20"]), 10),
-                    "ema50": round(float(row["EMA50"]), 10), "macd": round(float(row["MACD"]), 10),
-                    "macd_signal": round(float(row["MACD_SIGNAL"]), 10), "atr": round(atr, 10),
-                    "adx": round(float(row["ADX"]), 2),
-                    "vwap20": round(float(row["VWAP20"]), 10) if pd.notna(row["VWAP20"]) else None},
+                "indicators": indicator_snapshot(row),
                 "price_action": price_action_report,
                 "price_action": price_action_report,
         "strategy_votes": {"bullish": 0, "bearish": 0, "enabled": 0, "minimum_required": 0},
@@ -679,16 +721,7 @@ def analyze_one(market, symbol, timeframe, cfg, raw_data=None):
         "price": round(price, 10),
         "candle_open": round(float(row["open"]), 10),
         "candle_time": row["time"].isoformat(),
-        "indicators": {
-            "rsi": round(float(row["RSI"]), 2),
-            "ema20": round(float(row["EMA20"]), 10),
-            "ema50": round(float(row["EMA50"]), 10),
-            "macd": round(float(row["MACD"]), 10),
-            "macd_signal": round(float(row["MACD_SIGNAL"]), 10),
-            "atr": round(atr, 10),
-            "adx": round(float(row["ADX"]), 2),
-            "vwap20": round(float(row["VWAP20"]), 10) if pd.notna(row["VWAP20"]) else None
-        },
+        "indicators": indicator_snapshot(row),
         "strategy_votes": {
             "bullish": int(bullish), "bearish": int(bearish),
             "enabled": len(votes),
