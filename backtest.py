@@ -18,7 +18,7 @@ import main as agent
 
 
 def fetch_history(market, symbol, timeframe, limit, cfg):
-    """Fetch closed historical candles in <=100-candle time windows."""
+    """Fetch closed history in large pages, falling back to 100 if WEEX rejects them."""
     interval_ms = agent.timeframe_ms(timeframe)
     now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
     current_open_ms = (now_ms // interval_ms) * interval_ms
@@ -27,6 +27,7 @@ def fetch_history(market, symbol, timeframe, limit, cfg):
     rows_all = []
     retries = int(cfg["scanner"].get("api_retries", 3))
     pause = max(0.0, float(cfg["scanner"].get("request_pause_seconds", 0.1)))
+    max_page_size = max(100, min(1000, int(cfg.get("backtest", {}).get("history_page_size", 1000))))
 
     if market == "SPOT":
         url = f"{agent.SPOT_URL}/api/v3/market/historyKlines"
@@ -36,7 +37,8 @@ def fetch_history(market, symbol, timeframe, limit, cfg):
         raise ValueError(f"Unsupported market: {market}")
 
     while page_start < current_open_ms:
-        page_size = min(100, max(1, (current_open_ms - page_start + interval_ms - 1) // interval_ms))
+        remaining_bars = max(1, (current_open_ms - page_start + interval_ms - 1) // interval_ms)
+        page_size = min(max_page_size, remaining_bars)
         page_end = min(page_start + page_size * interval_ms - 1, current_open_ms - 1)
         params = {
             "symbol": f"{symbol}USDT",
@@ -48,7 +50,23 @@ def fetch_history(market, symbol, timeframe, limit, cfg):
         if market == "FUTURES":
             params["priceType"] = "LAST"
 
-        rows = agent.request_json(url, params=params, retries=retries)
+        try:
+            rows = agent.request_json(url, params=params, retries=retries)
+        except Exception as exc:
+            message = str(exc).lower()
+            response = getattr(exc, "response", None)
+            if response is not None:
+                message += " " + str(getattr(response, "text", "")).lower()
+            limit_rejected = page_size > 100 and (
+                "400" in message or ("limit" in message and "429" not in message)
+            )
+            if not limit_rejected:
+                raise
+            page_size = min(100, remaining_bars)
+            params["limit"] = int(page_size)
+            params["endTime"] = min(page_start + page_size * interval_ms - 1, current_open_ms - 1)
+            rows = agent.request_json(url, params=params, retries=retries)
+
         if not isinstance(rows, list):
             raise ValueError(f"Unexpected historical candle response for {market} {symbol} {timeframe}")
         if not rows:
@@ -577,12 +595,21 @@ def run_backtest(cfg, symbols=None, markets=None, days=None):
             if not symbol:
                 continue
             try:
+                print(f"[BACKTEST] Loading {market} {symbol} history...", flush=True)
                 raw15 = fetch_history(market, symbol, "15m", limit15, cfg)
                 raw1h = fetch_history(market, symbol, "1h", limit1h, cfg)
                 raw4h = fetch_history(market, symbol, "4h", limit4h, cfg)
                 df15 = agent.calculate_indicators(raw15)
                 df1h = agent.calculate_indicators(raw1h)
                 df4h = agent.calculate_indicators(raw4h)
+                history_start = df15["time"].iloc[0]
+                history_end = df15["time"].iloc[-1]
+                actual_history_days = (history_end - history_start).total_seconds() / 86400.0
+                print(
+                    f"[BACKTEST] {market} {symbol}: {len(df15)} x 15m candles; "
+                    f"{actual_history_days:.1f} days loaded",
+                    flush=True
+                )
                 funding_rates = []
                 if market == "FUTURES":
                     start_funding_ms = int(df15["time"].iloc[0].value // 1_000_000)
@@ -618,6 +645,9 @@ def run_backtest(cfg, symbols=None, markets=None, days=None):
                         "symbol": f"{symbol}/USDT",
                         "candles_15m": len(df15),
                         "candles_1h": len(df1h),
+                        "history_start_utc": history_start.isoformat(),
+                        "history_end_utc": history_end.isoformat(),
+                        "actual_history_days": round(actual_history_days, 2),
                         "funding_settlements_loaded": len(funding_rates) if market == "FUTURES" else 0,
                         "in_sample": summarize_trades(in_sample_trades),
                         "out_of_sample": summarize_trades(test_trades),
@@ -633,7 +663,7 @@ def run_backtest(cfg, symbols=None, markets=None, days=None):
     out_dir = os.path.join(agent.REPORT_DIR, "backtest")
     os.makedirs(out_dir, exist_ok=True)
     report = {
-        "version": "1.3",
+        "version": "1.4",
         "profiles_tested": ["strict", "balanced", "opportunity", "regime_aware"],
         "generated_at": timestamp.isoformat(),
         "method": "Closed 15m signal aligned with latest fully closed 1h context; profile-specific filters and regime routing; next-15m-open entry; stop-first intrabar handling; fees, slippage and historical futures funding included",
@@ -724,6 +754,9 @@ def main():
         print("Warnings/errors:")
         for error in report["errors"]:
             print("-", error)
+        raise SystemExit("Backtest failed closed: one or more symbol/market histories were incomplete.")
+    if not report["results"]:
+        raise SystemExit("Backtest failed closed: no successful symbol/market tests were produced.")
 
 
 if __name__ == "__main__":
