@@ -239,10 +239,10 @@ def evaluate_range_reversion(rows_15m, rows_1h=None, rows_5m=None, rows_4h=None,
     close = _num(cur,"close")
     if close <= bottom + width*edge:
         direction="LONG"
-        valid = _num(cur,"low") < bottom + width*edge and close > bottom + width*edge
+        valid = _num(cur,"low") < bottom and close > bottom
     elif close >= top - width*edge:
         direction="SHORT"
-        valid = _num(cur,"high") > top - width*edge and close < top - width*edge
+        valid = _num(cur,"high") > top and close < top
     else:
         return {"ready": True, "direction":"WAIT","reason":"not_at_range_edge"}
     confirmed, body, loc = _candle_confirmed(cur, prev, direction, float(cfg.get("min_body_ratio",0.20)), float(cfg.get("close_location",0.60)))
