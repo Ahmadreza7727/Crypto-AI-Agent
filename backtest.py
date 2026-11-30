@@ -105,11 +105,17 @@ def direction_at(df, index, cfg):
     return "WAIT"
 
 
-def map_closed_hour_index(hour_open_ms, fifteen_open_ms, fifteen_index):
-    """Return the latest 1h candle closed by the 15m signal candle's close."""
-    hour_closes = [value + 3_600_000 for value in hour_open_ms]
+def map_closed_context_index(context_open_ms, fifteen_open_ms, fifteen_index, context_interval_ms):
+    """Return the latest context candle fully closed by the 15m signal close."""
+    context_closes = [value + int(context_interval_ms) for value in context_open_ms]
     decision_time = int(fifteen_open_ms[fifteen_index]) + 900_000
-    return bisect.bisect_right(hour_closes, decision_time) - 1
+    return bisect.bisect_right(context_closes, decision_time) - 1
+
+
+def map_closed_hour_index(hour_open_ms, fifteen_open_ms, fifteen_index):
+    return map_closed_context_index(
+        hour_open_ms, fifteen_open_ms, fifteen_index, 3_600_000
+    )
 
 
 def resolve_bar_exit(direction, high, low, stop, target):
@@ -129,7 +135,7 @@ def resolve_bar_exit(direction, high, low, stop, target):
     return None, None
 
 
-def simulate_period(market, df15, df1h, cfg, start_index, end_index, fee_rate_pct, slippage_pct):
+def simulate_period(market, df15, df1h, df4h, cfg, start_index, end_index, fee_rate_pct, slippage_pct):
     """Run a non-overlapping, single-symbol simulation over [start_index,end_index)."""
     risk_cfg = cfg["risk"]
     capital = float(risk_cfg.get("capital_usdt", 250))
@@ -145,12 +151,18 @@ def simulate_period(market, df15, df1h, cfg, start_index, end_index, fee_rate_pc
 
     times15 = (df15["time"].astype("int64") // 1_000_000).tolist()
     times1h = (df1h["time"].astype("int64") // 1_000_000).tolist()
+    times4h = (df4h["time"].astype("int64") // 1_000_000).tolist()
+    filters = cfg.get("entry_filters", {})
+    require_4h = bool(filters.get("require_4h_alignment", False))
+    require_vwap = bool(filters.get("require_vwap_alignment", False))
+    require_candle = bool(filters.get("require_candle_confirmation", False))
     trades = []
     i = max(60, int(start_index))
     stop_at = min(int(end_index), len(df15))
 
     while i < stop_at - 1:
-        hour_index = map_closed_hour_index(times1h, times15, i)
+        decision_time = times15[i] + 900_000
+        hour_index = map_closed_context_index(times1h, times15, i, 3_600_000)
         if hour_index < 60:
             i += 1
             continue
@@ -164,8 +176,36 @@ def simulate_period(market, df15, df1h, cfg, start_index, end_index, fee_rate_pc
             i += 1
             continue
 
-        entry_index = i + 1
         signal_row = df15.iloc[i]
+        if require_4h:
+            four_hour_index = map_closed_context_index(
+                times4h, times15, i, 14_400_000
+            )
+            if four_hour_index < 60 or direction_at(df4h, four_hour_index, cfg) != entry_direction:
+                i += 1
+                continue
+        if require_vwap:
+            vwap = signal_row["VWAP20"]
+            close = float(signal_row["close"])
+            if pd.isna(vwap) or (
+                entry_direction == "LONG" and close <= float(vwap)
+            ) or (
+                entry_direction == "SHORT" and close >= float(vwap)
+            ):
+                i += 1
+                continue
+        if require_candle:
+            candle_open = float(signal_row["open"])
+            candle_close = float(signal_row["close"])
+            if (
+                entry_direction == "LONG" and candle_close <= candle_open
+            ) or (
+                entry_direction == "SHORT" and candle_close >= candle_open
+            ):
+                i += 1
+                continue
+
+        entry_index = i + 1
         entry_row = df15.iloc[entry_index]
         atr = float(signal_row["ATR"])
         raw_entry = float(entry_row["open"])
@@ -300,6 +340,7 @@ def run_backtest(cfg, symbols=None, markets=None, days=None):
 
     limit15 = days * 96 + 60
     limit1h = days * 24 + 60
+    limit4h = days * 6 + 60
     reports = []
     errors = []
 
@@ -314,17 +355,19 @@ def run_backtest(cfg, symbols=None, markets=None, days=None):
             try:
                 raw15 = fetch_history(market, symbol, "15m", limit15, cfg)
                 raw1h = fetch_history(market, symbol, "1h", limit1h, cfg)
+                raw4h = fetch_history(market, symbol, "4h", limit4h, cfg)
                 df15 = agent.calculate_indicators(raw15)
                 df1h = agent.calculate_indicators(raw1h)
+                df4h = agent.calculate_indicators(raw4h)
                 split = int(len(df15) * 0.70)
                 if split <= 60 or len(df15) - split < 60:
                     raise ValueError("Not enough candles for a 70/30 chronological split")
 
                 train_trades = simulate_period(
-                    market, df15, df1h, cfg, 60, split, fee_rate_pct, slippage_pct
+                    market, df15, df1h, df4h, cfg, 60, split, fee_rate_pct, slippage_pct
                 )
                 test_trades = simulate_period(
-                    market, df15, df1h, cfg, split, len(df15), fee_rate_pct, slippage_pct
+                    market, df15, df1h, df4h, cfg, split, len(df15), fee_rate_pct, slippage_pct
                 )
                 reports.append({
                     "market": market,
@@ -345,7 +388,7 @@ def run_backtest(cfg, symbols=None, markets=None, days=None):
     report = {
         "version": "1.0",
         "generated_at": timestamp.isoformat(),
-        "method": "15m entries aligned with the latest fully closed 1h direction at the 15m close; next-15m-open entry",
+        "method": "15m entries aligned with the latest fully closed 1h/4h context at the 15m close plus VWAP and candle confirmation; next-15m-open entry",
         "markets": markets,
         "symbols": symbols,
         "history_days_requested": days,
@@ -354,6 +397,7 @@ def run_backtest(cfg, symbols=None, markets=None, days=None):
             "slippage_pct_per_side": slippage_pct,
             "max_holding_hours": float(bt_cfg.get("max_holding_hours", 24)),
             "same_bar_stop_and_target": "stop assumed first (conservative)",
+            "entry_filters": cfg.get("entry_filters", {}),
             "funding_fees_included": False,
             "portfolio_correlation_or_concurrent_capital_constraints_included": False,
             "position_sizing": "isolated per-symbol test using configured capital and risk; not a combined portfolio simulation",
