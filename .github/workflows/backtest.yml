@@ -29,7 +29,7 @@ jobs:
         run: python -m unittest discover -s tests -v
       - name: Run backtest smoke test
         if: github.event_name == 'pull_request'
-        run: python backtest.py --days 3 --symbols BTC --markets FUTURES
+        run: python backtest.py --days 30 --symbols BTC ETH --markets SPOT FUTURES
       - name: Run scheduled or manual backtest
         if: github.event_name != 'pull_request'
         run: python backtest.py
