@@ -44,6 +44,18 @@ Each strategy gets its own entry function, stop/target logic, trade ledger, OOS 
    - Require a closed-candle expansion beyond a multi-bar balance area, meaningful volume and no immediate close back inside.
    - Test breakout continuation separately from breakout-retest entries.
 
+## Current implementation status
+
+All four candidate prototypes are now implemented in `strategy_lab.py` and evaluated through the same replay function in `backtest.py`. Each has its own OOS trade ledger and isolated portfolio simulation; the report exposes a four-way comparison rather than blending trades.
+
+Prototype scope is intentionally explicit:
+- Liquidity sweep: confirmed swing-level sweep, reclaim close, rejection candle, structural sweep stop.
+- Trend pullback: 1h confirmed swing structure plus 15m mean-reversion-to-short-average pullback and rejection. This is a first proxy, not yet full broken-structure / Fibonacci confluence.
+- Range reversion: rolling range boundary sweep/reclaim with midpoint target. Objective ADX/news regime gating remains a follow-up validation item.
+- Volatility expansion: trailing range-width compression percentile, breakout close and relative-volume confirmation. Breakout-retest is not yet a separate candidate.
+
+The current pull-request workflow runs a 30-day, three-asset smoke-test sample. It is not the required 180-day / broad-universe evidence and cannot qualify a strategy for promotion. Do not describe any candidate as profitable until the full comparison and later forward-paper period are complete.
+
 ## Evaluation protocol
 
 - Use identical candle data, timestamps, fill assumptions, fees, slippage, funding and max-hold constraints for all candidates.
