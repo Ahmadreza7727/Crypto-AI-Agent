@@ -2,13 +2,15 @@ import os
 import json
 import time
 import logging
+import csv
+import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 
 import requests
 import pandas as pd
 
 # ============================================================
-# CRYPTO AI AGENT V4.1
+# CRYPTO AI AGENT V5.0
 # WEEX SPOT + USDT FUTURES | CMC TOP-N / COINGECKO FALLBACK
 # Multi-timeframe analysis only. NO live order execution.
 # ============================================================
@@ -23,7 +25,7 @@ CMC_URL = "https://pro-api.coinmarketcap.com/public-api/v3/cryptocurrency/listin
 COINGECKO_URL = "https://api.coingecko.com/api/v3/coins/markets"
 
 SESSION = requests.Session()
-SESSION.headers.update({"User-Agent": "Crypto-AI-Agent/4.1"})
+SESSION.headers.update({"User-Agent": "Crypto-AI-Agent/5.0"})
 UNIVERSE_SOURCE = "unknown"
 
 logging.basicConfig(level=logging.INFO, format="%(message)s")
@@ -591,12 +593,180 @@ def analyze_one(market, symbol, timeframe, cfg):
     }
 
 
+
+def apply_multi_timeframe_filter(results, cfg):
+    """Only permit 15m entries aligned with 1h; 5m must also align with 15m.
+    4h is context only and never emits an entry signal.
+    """
+    by_key = {
+        (r["market"], r["symbol"]): {}
+        for r in results
+    }
+    for result in results:
+        by_key.setdefault((result["market"], result["symbol"]), {})[
+            result["timeframe"]
+        ] = result
+
+    for key, frames in by_key.items():
+        one_hour = frames.get("1h")
+        fifteen = frames.get("15m")
+
+        # The 1h chart defines direction; it is context, never an entry trigger.
+        if one_hour:
+            one_hour["context_only"] = True
+            one_hour["signal"] = "CONTEXT_ONLY"
+            one_hour["trade_plan"] = build_trade_plan(
+                "WAIT", one_hour["market"], one_hour["price"],
+                one_hour["indicators"]["atr"], cfg
+            )
+
+        for tf in ("15m", "5m"):
+            item = frames.get(tf)
+            if not item or item.get("direction") == "WAIT":
+                continue
+            required = [one_hour]
+            if tf == "5m":
+                required.append(fifteen)
+            aligned = all(
+                ref is not None
+                and ref.get("direction") in ("LONG", "SHORT")
+                and ref.get("direction") == item.get("direction")
+                for ref in required
+            )
+            if not aligned:
+                item["direction"] = "WAIT"
+                item["signal"] = "WAIT"
+                item["trade_plan"] = build_trade_plan(
+                    "WAIT", item["market"], item["price"], item["indicators"]["atr"], cfg
+                )
+                item["filter_reason"] = (
+                    "Entry blocked: timeframe direction is not aligned "
+                    "with the required higher-timeframe trend."
+                )
+            else:
+                item["filter_reason"] = (
+                    "Aligned with 1h trend"
+                    if tf == "15m"
+                    else "Aligned with both 1h trend and 15m setup"
+                )
+
+        four_hour = frames.get("4h")
+        if four_hour:
+            four_hour["context_only"] = True
+            four_hour["signal"] = "CONTEXT_ONLY"
+            four_hour["trade_plan"] = build_trade_plan(
+                "WAIT", four_hour["market"], four_hour["price"],
+                four_hour["indicators"]["atr"], cfg
+            )
+    return results
+
+
+def fetch_news(cfg):
+    """Fetch optional RSS headlines; headlines are informational, not a trade trigger."""
+    news_cfg = cfg.get("news", {})
+    if not news_cfg.get("enabled", True):
+        return []
+    feeds = news_cfg.get("rss_feeds", [])
+    items, seen = [], set()
+    for feed_url in feeds[:8]:
+        try:
+            response = SESSION.get(feed_url, timeout=12)
+            response.raise_for_status()
+            root = ET.fromstring(response.content)
+            entries = root.findall(".//item")
+            if not entries:
+                entries = root.findall(".//{http://www.w3.org/2005/Atom}entry")
+            for entry in entries[:10]:
+                title_node = entry.find("title")
+                link_node = entry.find("link")
+                title = (title_node.text or "").strip() if title_node is not None else ""
+                link = ""
+                if link_node is not None:
+                    link = link_node.text or link_node.attrib.get("href", "")
+                if title and title not in seen:
+                    seen.add(title)
+                    items.append({"title": title, "link": link, "source": feed_url})
+        except Exception as exc:
+            log.warning(f"News feed unavailable ({feed_url}): {exc}")
+    return items[:30]
+
+
+def export_csv(results, report_dir, timestamp):
+    path = os.path.join(
+        report_dir, timestamp.strftime("weex_v5_signals_%Y%m%d_%H%M%S.csv")
+    )
+    columns = [
+        "exchange", "market", "symbol", "timeframe", "candle_time",
+        "price", "direction", "signal", "rsi", "atr", "entry",
+        "stop_loss", "take_profit", "risk_amount_usdt",
+        "estimated_position_value_usdt", "filter_reason"
+    ]
+    with open(path, "w", newline="", encoding="utf-8-sig") as handle:
+        writer = csv.DictWriter(handle, fieldnames=columns, extrasaction="ignore")
+        writer.writeheader()
+        for result in results:
+            indicators = result.get("indicators", {})
+            plan = result.get("trade_plan", {})
+            row = dict(result)
+            row.update({
+                "rsi": indicators.get("rsi"),
+                "atr": indicators.get("atr"),
+                "entry": plan.get("entry"),
+                "stop_loss": plan.get("stop_loss"),
+                "take_profit": plan.get("take_profit"),
+                "risk_amount_usdt": plan.get("risk_amount_usdt"),
+                "estimated_position_value_usdt": plan.get("estimated_position_value_usdt")
+            })
+            writer.writerow(row)
+    return path
+
+
+def send_telegram_alerts(results):
+    """Send only filtered 15m/5m signals. Missing credentials safely disables alerts."""
+    token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+    chat_id = os.getenv("TELEGRAM_CHAT_ID", "").strip()
+    if not token or not chat_id:
+        return {"enabled": False, "sent": 0, "reason": "Telegram credentials not configured"}
+    candidates = [
+        r for r in results
+        if r.get("timeframe") in ("15m", "5m")
+        and r.get("signal") in ("BUY", "SHORT")
+        and r.get("trade_plan", {}).get("entry") is not None
+    ]
+    sent = 0
+    for item in candidates[:20]:
+        plan = item["trade_plan"]
+        message = (
+            f"WEEX {item['market']} {item['symbol']} {item['timeframe']} "
+            f"{item['signal']}\nEntry: {plan['entry']}\n"
+            f"Stop: {plan['stop_loss']}\nTarget: {plan['take_profit']}\n"
+            f"Risk: {plan['risk_amount_usdt']} USDT\n"
+            "Analysis only — place orders manually."
+        )
+        try:
+            response = SESSION.post(
+                f"https://api.telegram.org/bot{token}/sendMessage",
+                json={"chat_id": chat_id, "text": message},
+                timeout=15
+            )
+            response.raise_for_status()
+            payload = response.json()
+            if payload.get("ok"):
+                sent += 1
+            else:
+                log.warning(f"Telegram rejected alert: {payload}")
+        except Exception as exc:
+            log.warning(f"Telegram alert failed: {exc}")
+    return {"enabled": True, "sent": sent}
+
+
+
 def main():
     cfg = load_config()
     os.makedirs(REPORT_DIR, exist_ok=True)
 
     print("=" * 68)
-    print("CRYPTO AI AGENT V4.1 | WEEX SPOT + USDT FUTURES")
+    print("CRYPTO AI AGENT V5 | WEEX SPOT + USDT FUTURES")
     print("=" * 68)
     print("Universe:", cfg["universe"].get("mode", "top_cmc"))
     print("Timeframes:", ", ".join(cfg["timeframes"]))
@@ -646,9 +816,31 @@ def main():
                     print("ERROR:", msg)
                 time.sleep(pause)
 
+    results = apply_multi_timeframe_filter(results, cfg)
+    news_items = fetch_news(cfg)
+    telegram_status = send_telegram_alerts(results)
+
     timestamp = datetime.now(timezone.utc)
+    csv_path = export_csv(results, REPORT_DIR, timestamp)
+
+    # Only 15m/5m signals are actionable entries. 1h and 4h are context.
+    entry_results = [
+        item for item in results
+        if item.get("timeframe") in ("15m", "5m")
+    ]
+    buy_count = sum(item.get("signal") == "BUY" for item in entry_results)
+    short_count = sum(item.get("signal") == "SHORT" for item in entry_results)
+    wait_count = sum(
+        item.get("signal") in ("WAIT", "EXIT_BIAS")
+        for item in entry_results
+    )
+    context_count = sum(
+        item.get("timeframe") in ("1h", "4h")
+        for item in results
+    )
+
     report = {
-        "version": "4.1",
+        "version": "5.0",
         "exchange": "WEEX",
         "generated_at": timestamp.isoformat(),
         "universe_mode": cfg["universe"].get("mode", "top_cmc"),
@@ -660,6 +852,16 @@ def main():
         "successful_analyses": len(results),
         "failed_analyses": len(errors),
         "results": results,
+        "signal_summary": {
+            "actionable_timeframes": ["15m", "5m"],
+            "buy_entries": buy_count,
+            "short_entries": short_count,
+            "wait_or_exit_bias": wait_count,
+            "context_only_analyses": context_count
+        },
+        "news_headlines": news_items,
+        "telegram": telegram_status,
+        "csv_report": csv_path,
         "errors": errors,
         "safety": {
             "live_trading_enabled": False,
@@ -668,24 +870,24 @@ def main():
         }
     }
 
-    filename = timestamp.strftime("weex_v41_market_%Y%m%d_%H%M%S.json")
+    filename = timestamp.strftime("weex_v5_market_%Y%m%d_%H%M%S.json")
     report_path = os.path.join(REPORT_DIR, filename)
     with open(report_path, "w", encoding="utf-8") as f:
         json.dump(report, f, indent=2, ensure_ascii=False)
 
-    buy_count = sum(x["signal"] == "BUY" for x in results)
-    short_count = sum(x["signal"] == "SHORT" for x in results)
-    wait_count = sum(x["signal"] in ("WAIT", "EXIT_BIAS") for x in results)
-
     print("\n" + "=" * 68)
-    print("V4.1 SCAN COMPLETED")
+    print("V5 SCAN COMPLETED")
     print(f"Universe source: {UNIVERSE_SOURCE}")
     print(f"Successful analyses: {len(results)}")
     print(f"Failed analyses: {len(errors)}")
-    print(f"BUY setups: {buy_count}")
-    print(f"SHORT setups: {short_count}")
-    print(f"WAIT / EXIT_BIAS: {wait_count}")
-    print(f"Report: {report_path}")
+    print(f"Actionable BUY entries (15m/5m): {buy_count}")
+    print(f"Actionable SHORT entries (15m/5m): {short_count}")
+    print(f"WAIT / EXIT_BIAS entries (15m/5m): {wait_count}")
+    print(f"Context-only analyses (1h/4h): {context_count}")
+    print(f"JSON report: {report_path}")
+    print(f"CSV report: {csv_path}")
+    print(f"News headlines: {len(news_items)}")
+    print(f"Telegram alerts sent: {telegram_status.get('sent', 0)}")
     print("No real orders were placed.")
     print("=" * 68)
 

@@ -1,0 +1,86 @@
+import unittest
+
+import main
+
+
+def config():
+    return {
+        "risk": {
+            "capital_usdt": 250,
+            "risk_per_trade_pct": 1.0,
+            "atr_stop_multiplier": 1.5,
+            "risk_reward_ratio": 2.0,
+            "planning_max_leverage": 1.0,
+        }
+    }
+
+
+def result(tf, direction, market="FUTURES"):
+    return {
+        "market": market,
+        "symbol": "BTC/USDT",
+        "timeframe": tf,
+        "direction": direction,
+        "signal": "BUY" if direction == "LONG" else ("SHORT" if direction == "SHORT" else "WAIT"),
+        "price": 100.0,
+        "indicators": {"atr": 2.0},
+        "trade_plan": {"entry": 100.0},
+    }
+
+
+class CoreTests(unittest.TestCase):
+    def test_timeframe_conversion(self):
+        self.assertEqual(main.timeframe_ms("5m"), 300_000)
+        self.assertEqual(main.timeframe_ms("1h"), 3_600_000)
+
+    def test_invalid_timeframe_rejected(self):
+        with self.assertRaises(ValueError):
+            main.timeframe_ms("0m")
+
+    def test_risk_plan_respects_one_percent_risk(self):
+        plan = main.build_trade_plan("LONG", "FUTURES", 100.0, 2.0, config())
+        self.assertEqual(plan["risk_amount_usdt"], 2.5)
+        self.assertEqual(plan["stop_loss"], 97.0)
+        self.assertEqual(plan["take_profit"], 106.0)
+        self.assertLessEqual(plan["estimated_position_value_usdt"], 250.0)
+
+    def test_spot_short_does_not_create_trade_plan(self):
+        plan = main.build_trade_plan("SHORT", "SPOT", 100.0, 2.0, config())
+        self.assertIsNone(plan["entry"])
+
+    def test_15m_must_align_with_1h(self):
+        rows = [result("1h", "LONG"), result("15m", "SHORT")]
+        filtered = main.apply_multi_timeframe_filter(rows, config())
+        entry = next(x for x in filtered if x["timeframe"] == "15m")
+        self.assertEqual(entry["signal"], "WAIT")
+        self.assertIn("blocked", entry["filter_reason"])
+
+    def test_5m_must_align_with_both_higher_frames(self):
+        rows = [
+            result("1h", "LONG"),
+            result("15m", "LONG"),
+            result("5m", "SHORT"),
+        ]
+        filtered = main.apply_multi_timeframe_filter(rows, config())
+        entry = next(x for x in filtered if x["timeframe"] == "5m")
+        self.assertEqual(entry["signal"], "WAIT")
+
+    def test_1h_is_context_only_but_keeps_direction_for_alignment(self):
+        rows = [result("1h", "LONG"), result("15m", "LONG")]
+        filtered = main.apply_multi_timeframe_filter(rows, config())
+        one_hour = next(x for x in filtered if x["timeframe"] == "1h")
+        fifteen = next(x for x in filtered if x["timeframe"] == "15m")
+        self.assertEqual(one_hour["direction"], "LONG")
+        self.assertEqual(one_hour["signal"], "CONTEXT_ONLY")
+        self.assertIsNone(one_hour["trade_plan"]["entry"])
+        self.assertEqual(fifteen["signal"], "BUY")
+
+    def test_4h_is_context_only(self):
+        rows = [result("4h", "LONG")]
+        filtered = main.apply_multi_timeframe_filter(rows, config())
+        self.assertEqual(filtered[0]["signal"], "CONTEXT_ONLY")
+        self.assertIsNone(filtered[0]["trade_plan"]["entry"])
+
+
+if __name__ == "__main__":
+    unittest.main()
