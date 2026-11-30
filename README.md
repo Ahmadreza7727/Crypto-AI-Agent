@@ -68,3 +68,15 @@ python -m unittest discover -s tests -v
 ```
 
 No exchange API key is required. The user reviews the reports and, if ever appropriate, executes any trade manually.
+
+## Price-action engine (initial integration)
+
+The scanner now attaches an explainable `price_action` section to each timeframe analysis:
+
+- Closed-candle anatomy: doji, hammer-family candles, shooting-star-family candles, spinning tops, marubozu and bullish/bearish engulfing.
+- Confirmed swing highs/lows, basic HH/HL and LH/LL market structure, BOS/CHoCH candidates.
+- Candidate support/resistance levels, trendline fits and a third-touch proximity flag.
+- Fibonacci retracement levels (38.2%, 50%, 61.8%, 78.6%).
+- Heuristic range/spike regime and candidate triangle, channel/flag and head-and-shoulders formations.
+
+These are feature detections, **not yet an autonomous trade strategy**. Pattern names alone do not trigger trades. The initial version intentionally labels formations as candidates and requires later closed-candle confirmation. Order blocks, supply/demand zone validation, harmonic PRZ detection, channel scoring, neckline/breakout validation and price-action-driven backtesting remain subsequent implementation work. The existing indicator/profile signal engine has not yet been replaced; alerts remain paper-only.
