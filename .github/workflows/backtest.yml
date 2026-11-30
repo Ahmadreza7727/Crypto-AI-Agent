@@ -7,7 +7,7 @@ on:
     - cron: "0 2 * * 1"
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -32,7 +32,7 @@ jobs:
         run: python -m unittest discover -s tests -v
       - name: Run fast pull-request validation backtest
         if: github.event_name == 'pull_request'
-        run: python backtest.py --days 7 --symbols BTC --markets SPOT FUTURES
+        run: python backtest.py --days 30 --symbols BTC ETH SOL --markets SPOT FUTURES
       - name: Run full historical backtest
         if: github.event_name != 'pull_request'
         run: python backtest.py --days 180
