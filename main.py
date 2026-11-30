@@ -5,6 +5,7 @@ import logging
 import csv
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 
 import requests
 import pandas as pd
@@ -766,6 +767,67 @@ def apply_multi_timeframe_filter(results, cfg):
     return results
 
 
+def parse_news_published_at(entry):
+    """Parse RSS/Atom publication time; return None when source omits a usable timestamp."""
+    candidates = ["pubDate", "published", "updated",
+        "{http://www.w3.org/2005/Atom}published", "{http://www.w3.org/2005/Atom}updated"]
+    for tag in candidates:
+        node = entry.find(tag)
+        raw = (node.text or "").strip() if node is not None else ""
+        if not raw:
+            continue
+        try:
+            parsed = parsedate_to_datetime(raw)
+        except (TypeError, ValueError, OverflowError):
+            try:
+                parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+            except ValueError:
+                continue
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed.astimezone(timezone.utc)
+    return None
+
+
+def apply_news_risk_filter(results, news_items, cfg, now=None):
+    """Flag actionable signals near timestamped, high-impact headlines; never guess missing dates."""
+    news_cfg = cfg.get("news", {})
+    if not news_cfg.get("risk_filter_enabled", True):
+        return results
+    now = now or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    window = max(0.0, float(news_cfg.get("risk_window_hours", 3)))
+    keywords = [str(x).lower() for x in news_cfg.get("risk_keywords", [
+        "fed", "fomc", "rate decision", "interest rate", "cpi", "inflation",
+        "sec", "regulation", "lawsuit", "hack", "exploit", "security breach",
+        "exchange outage", "liquidation", "bankruptcy", "depeg", "etf approval", "etf rejection"
+    ])]
+    recent_risk = []
+    for item in news_items or []:
+        published = item.get("published_at")
+        if not published:
+            continue
+        try:
+            stamp = datetime.fromisoformat(str(published).replace("Z", "+00:00"))
+            if stamp.tzinfo is None:
+                stamp = stamp.replace(tzinfo=timezone.utc)
+            age_hours = (now - stamp.astimezone(timezone.utc)).total_seconds() / 3600
+        except (TypeError, ValueError):
+            continue
+        title = str(item.get("title", ""))
+        matched = [word for word in keywords if word in title.lower()]
+        if 0 <= age_hours <= window and matched:
+            recent_risk.append({"title": title, "published_at": stamp.isoformat(), "matched_keywords": matched})
+    for result in results:
+        actionable = result.get("timeframe") in ("15m", "5m") and result.get("signal") in ("BUY", "SHORT")
+        result["news_risk_flag"] = bool(actionable and recent_risk)
+        result["news_risk_headlines"] = [x["title"] for x in recent_risk] if result["news_risk_flag"] else []
+        if result["news_risk_flag"]:
+            result["news_risk_reason"] = "Recent timestamped high-impact headline; manual review required"
+    return results
+
+
 def fetch_news(cfg):
     """Fetch optional RSS headlines; headlines are informational, not a trade trigger."""
     news_cfg = cfg.get("news", {})
@@ -790,7 +852,9 @@ def fetch_news(cfg):
                     link = link_node.text or link_node.attrib.get("href", "")
                 if title and title not in seen:
                     seen.add(title)
-                    items.append({"title": title, "link": link, "source": feed_url})
+                    published = parse_news_published_at(entry)
+                    items.append({"title": title, "link": link, "source": feed_url,
+                        "published_at": published.isoformat() if published else None})
         except Exception as exc:
             log.warning(f"News feed unavailable ({feed_url}): {exc}")
     return items[:30]
@@ -837,6 +901,7 @@ def send_telegram_alerts(results):
         r for r in results
         if r.get("timeframe") in ("15m", "5m")
         and r.get("signal") in ("BUY", "SHORT")
+        and not r.get("news_risk_flag", False)
         and r.get("trade_plan", {}).get("entry") is not None
     ]
     sent = 0
@@ -989,6 +1054,7 @@ def main():
         apply_multi_timeframe_filter([r for r in results if r.get("profile") == profile_name], profile_cfg)
     results = label_signal_quality(results)
     news_items = fetch_news(cfg)
+    results = apply_news_risk_filter(results, news_items, cfg)
     telegram_status = send_telegram_alerts(results)
 
     timestamp = datetime.now(timezone.utc)
@@ -1029,6 +1095,13 @@ def main():
         "successful_analyses": len(results),
         "failed_analyses": len(errors),
         "results": results,
+        "news_risk_summary": {
+            "enabled": bool(cfg.get("news", {}).get("risk_filter_enabled", True)),
+            "window_hours": float(cfg.get("news", {}).get("risk_window_hours", 3)),
+            "signals_flagged": sum(1 for x in results if x.get("news_risk_flag")),
+            "note": "Only timestamped headlines inside the configured window can flag alerts; missing timestamps never trigger a block."
+        },
+        "news": news_items,
         "signal_summary": {
             "actionable_timeframes": ["15m", "5m"],
             "buy_entries": buy_count,
