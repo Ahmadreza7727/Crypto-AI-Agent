@@ -162,6 +162,22 @@ class CoreTests(unittest.TestCase):
         main.apply_news_risk_filter(results, news, {"news": {"risk_window_hours": 3}}, now)
         self.assertFalse(results[0]["news_risk_flag"])
 
+    def test_single_enabled_strategy_cannot_receive_high_quality_grade(self):
+        rows = [
+            {"profile": "regime_aware", "market": "FUTURES", "symbol": "BTC/USDT",
+             "timeframe": "1h", "direction": "LONG"},
+            {"profile": "regime_aware", "market": "FUTURES", "symbol": "BTC/USDT",
+             "timeframe": "4h", "direction": "LONG"},
+            {"profile": "regime_aware", "market": "FUTURES", "symbol": "BTC/USDT",
+             "timeframe": "15m", "direction": "LONG", "price": 101.0, "candle_open": 100.0,
+             "indicators": {"vwap20": 100.0},
+             "strategy_votes": {"enabled": 1, "bullish": 1, "bearish": 0}}
+        ]
+        graded = main.label_signal_quality(rows)
+        entry = next(x for x in graded if x["timeframe"] == "15m")
+        self.assertEqual(entry["signal_quality"], "MEDIUM")
+        self.assertLess(entry["signal_quality_score"], 75)
+
     def test_telegram_alerts_use_one_profile_quality_gate_and_deduplicate(self):
         cfg = {
             "telegram": {
@@ -181,12 +197,13 @@ class CoreTests(unittest.TestCase):
             item("balanced", "BTC/USDT"),
             item("regime_aware", "BTC/USDT", "LOW"),
             item("regime_aware", "ETH/USDT", "MEDIUM"),
+            {**item("regime_aware", "ETH/USDT", "MEDIUM"), "timeframe": "5m"},
             item("regime_aware", "ETH/USDT", "MEDIUM"),
             item("regime_aware", "SOL/USDT", "HIGH", "SHORT"),
         ]
         selected = main.select_telegram_alerts(rows, cfg)
-        self.assertEqual([(x["symbol"], x["signal"]) for x in selected],
-                         [("ETH/USDT", "BUY"), ("SOL/USDT", "SHORT")])
+        self.assertEqual([(x["symbol"], x["signal"], x["timeframe"]) for x in selected],
+                         [("ETH/USDT", "BUY", "15m"), ("SOL/USDT", "SHORT", "15m")])
 
 
 if __name__ == "__main__":
