@@ -106,9 +106,10 @@ def direction_at(df, index, cfg):
 
 
 def map_closed_hour_index(hour_open_ms, fifteen_open_ms, fifteen_index):
-    """Return the latest 1h candle fully closed at the 15m candle's open."""
+    """Return the latest 1h candle closed by the 15m signal candle's close."""
     hour_closes = [value + 3_600_000 for value in hour_open_ms]
-    return bisect.bisect_right(hour_closes, int(fifteen_open_ms[fifteen_index])) - 1
+    decision_time = int(fifteen_open_ms[fifteen_index]) + 900_000
+    return bisect.bisect_right(hour_closes, decision_time) - 1
 
 
 def resolve_bar_exit(direction, high, low, stop, target):
@@ -344,7 +345,7 @@ def run_backtest(cfg, symbols=None, markets=None, days=None):
     report = {
         "version": "1.0",
         "generated_at": timestamp.isoformat(),
-        "method": "15m entries aligned with the latest fully closed 1h direction; next-15m-open entry",
+        "method": "15m entries aligned with the latest fully closed 1h direction at the 15m close; next-15m-open entry",
         "markets": markets,
         "symbols": symbols,
         "history_days_requested": days,
