@@ -20,17 +20,17 @@ class PriceActionStrategyTests(unittest.TestCase):
 
     def test_requires_decisive_break_and_retest_and_uses_retest_extreme(self):
         rows = []
-        closes = [100, 103, 106, 109, 106, 103, 100] * 9
+        closes = [102, 104, 106, 108, 106, 103, 101, 99, 101, 103, 105, 107, 105, 103, 101] * 4
         for close in closes:
             rows.append({"open": close - 0.1, "high": close + 0.2,
                          "low": close - 0.2, "close": close,
                          "volume": 100.0, "ATR": 1.0})
         rows.extend([
-            {"open": 109.0, "high": 110.4, "low": 108.8, "close": 110.2,
+            {"open": 107.8, "high": 109.4, "low": 107.5, "close": 109.2,
              "volume": 180.0, "ATR": 1.0},
-            {"open": 109.6, "high": 109.8, "low": 109.0, "close": 109.5,
+            {"open": 108.3, "high": 108.5, "low": 107.8, "close": 108.2,
              "volume": 100.0, "ATR": 1.0},
-            {"open": 109.6, "high": 111.2, "low": 109.4, "close": 111.0,
+            {"open": 108.3, "high": 110.2, "low": 108.1, "close": 110.0,
              "volume": 100.0, "ATR": 1.0},
         ])
         setup = _find_break_retest(rows, {
@@ -40,7 +40,7 @@ class PriceActionStrategyTests(unittest.TestCase):
         })
         self.assertIsNotNone(setup)
         self.assertEqual(setup["direction"], "LONG")
-        self.assertAlmostEqual(setup["retest_extreme"], 109.0)
+        self.assertAlmostEqual(setup["retest_extreme"], 107.8)
         self.assertGreaterEqual(setup["break_body_ratio"], 0.45)
 
     def test_waits_without_confirmed_history(self):
