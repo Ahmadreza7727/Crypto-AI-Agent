@@ -57,9 +57,16 @@
   },
   "risk": {
     "capital_usdt": 250,
-    "risk_per_trade_pct": 1.0,
+    "risk_per_trade_pct": 1,
     "atr_stop_multiplier": 1.5,
-    "risk_reward_ratio": 2.0,
-    "planning_max_leverage": 1.0
+    "risk_reward_ratio": 2,
+    "planning_max_leverage": 1
+  },
+  "news": {
+    "enabled": true,
+    "rss_feeds": [
+      "https://www.coindesk.com/arc/outboundfeeds/rss/",
+      "https://cointelegraph.com/rss"
+    ]
   }
 }
