@@ -449,30 +449,35 @@ def run_backtest(cfg, symbols=None, markets=None, days=None):
                 if split <= 60 or len(df15) - split < 60:
                     raise ValueError("Not enough candles for a 70/30 chronological split")
 
-                in_sample_trades = simulate_period(
-                    market, df15, df1h, df4h, cfg, 60, split, fee_rate_pct, slippage_pct
-                )
-                test_trades = simulate_period(
-                    market, df15, df1h, df4h, cfg, split, len(df15), fee_rate_pct, slippage_pct
-                )
-                in_sample_diagnostics = diagnose_period(
-                    market, df15, df1h, df4h, cfg, 60, split
-                )
-                out_of_sample_diagnostics = diagnose_period(
-                    market, df15, df1h, df4h, cfg, split, len(df15)
-                )
-                reports.append({
-                    "market": market,
-                    "symbol": f"{symbol}/USDT",
-                    "candles_15m": len(df15),
-                    "candles_1h": len(df1h),
-                    "in_sample": summarize_trades(in_sample_trades),
-                    "out_of_sample": summarize_trades(test_trades),
-                    "in_sample_diagnostics": in_sample_diagnostics,
-                    "out_of_sample_diagnostics": out_of_sample_diagnostics,
-                    "in_sample_trades": in_sample_trades,
-                    "out_of_sample_trades": test_trades,
-                })
+                for profile_name, profile_cfg in agent.strategy_profiles(cfg):
+                    in_sample_trades = simulate_period(
+                        market, df15, df1h, df4h, profile_cfg, 60, split, fee_rate_pct, slippage_pct
+                    )
+                    test_trades = simulate_period(
+                        market, df15, df1h, df4h, profile_cfg, split, len(df15), fee_rate_pct, slippage_pct
+                    )
+                    in_sample_diagnostics = diagnose_period(
+                        market, df15, df1h, df4h, profile_cfg, 60, split
+                    )
+                    out_of_sample_diagnostics = diagnose_period(
+                        market, df15, df1h, df4h, profile_cfg, split, len(df15)
+                    )
+                    for trade in in_sample_trades + test_trades:
+                        trade["profile"] = profile_name
+                    reports.append({
+                        "profile": profile_name,
+                        "profile_label_fa": profile_cfg["profile"]["label_fa"],
+                        "market": market,
+                        "symbol": f"{symbol}/USDT",
+                        "candles_15m": len(df15),
+                        "candles_1h": len(df1h),
+                        "in_sample": summarize_trades(in_sample_trades),
+                        "out_of_sample": summarize_trades(test_trades),
+                        "in_sample_diagnostics": in_sample_diagnostics,
+                        "out_of_sample_diagnostics": out_of_sample_diagnostics,
+                        "in_sample_trades": in_sample_trades,
+                        "out_of_sample_trades": test_trades,
+                    })
             except Exception as exc:
                 errors.append(f"{market} {symbol}: {exc}")
 
@@ -480,7 +485,8 @@ def run_backtest(cfg, symbols=None, markets=None, days=None):
     out_dir = os.path.join(agent.REPORT_DIR, "backtest")
     os.makedirs(out_dir, exist_ok=True)
     report = {
-        "version": "1.1",
+        "version": "1.2",
+        "profiles_tested": ["strict", "balanced", "opportunity"],
         "generated_at": timestamp.isoformat(),
         "method": "15m entries aligned with the latest fully closed 1h/4h context at the 15m close plus VWAP and candle confirmation; next-15m-open entry",
         "markets": markets,
@@ -508,7 +514,7 @@ def run_backtest(cfg, symbols=None, markets=None, days=None):
         json.dump(report, handle, indent=2, ensure_ascii=False)
 
     columns = [
-        "market", "symbol", "period", "direction", "signal_time", "entry_time",
+        "profile", "market", "symbol", "period", "direction", "signal_time", "entry_time",
         "exit_time", "entry_price", "exit_price", "stop_loss", "take_profit",
         "quantity", "actual_initial_risk_usdt", "gross_pnl_usdt",
         "estimated_fees_usdt", "net_pnl_usdt", "r_multiple",
