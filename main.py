@@ -11,6 +11,8 @@ from email.utils import parsedate_to_datetime
 import requests
 import pandas as pd
 
+import price_action
+
 # ============================================================
 # CRYPTO AI AGENT V6.0
 # WEEX SPOT + USDT FUTURES | CMC TOP-N / COINGECKO FALLBACK
@@ -584,6 +586,10 @@ def analyze_one(market, symbol, timeframe, cfg, raw_data=None):
     )
     df = calculate_indicators(raw)
     row, prev = df.iloc[-1], df.iloc[-2]
+    price_action_report = price_action.analyze_price_action(
+        df[["open", "high", "low", "close", "volume"]].to_dict("records"),
+        cfg.get("price_action", {})
+    )
 
     needed = [
         "close", "EMA20", "EMA50", "RSI", "MACD",
@@ -607,7 +613,9 @@ def analyze_one(market, symbol, timeframe, cfg, raw_data=None):
                     "macd_signal": round(float(row["MACD_SIGNAL"]), 10), "atr": round(atr, 10),
                     "adx": round(float(row["ADX"]), 2),
                     "vwap20": round(float(row["VWAP20"]), 10) if pd.notna(row["VWAP20"]) else None},
-                "strategy_votes": {"bullish": 0, "bearish": 0, "enabled": 0, "minimum_required": 0},
+                "price_action": price_action_report,
+                "price_action": price_action_report,
+        "strategy_votes": {"bullish": 0, "bearish": 0, "enabled": 0, "minimum_required": 0},
                 "direction": "WAIT", "signal": "WAIT",
                 "trade_plan": build_trade_plan("WAIT", market, price, atr, cfg),
                 "strategy_details": [], "reason": f"Regime filter: {regime}; no entry",
