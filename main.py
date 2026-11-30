@@ -792,6 +792,60 @@ def send_telegram_alerts(results):
 
 
 
+
+def strategy_profiles(base_cfg):
+    """Three parallel profiles; capital and risk controls stay identical."""
+    import copy
+    profiles = []
+    for name, label in (("strict", "محافظه‌کارانه"), ("balanced", "متعادل"), ("opportunity", "فرصت‌محور")):
+        cfg = copy.deepcopy(base_cfg)
+        cfg["profile"] = {"id": name, "label_fa": label}
+        if name == "strict":
+            cfg["scanner"]["min_strategy_votes"] = 2
+            cfg["entry_filters"] = {"require_vwap_alignment": True, "require_candle_confirmation": True, "block_if_4h_opposed": True}
+        else:
+            cfg["scanner"]["min_strategy_votes"] = 1
+            cfg["entry_filters"] = {"require_vwap_alignment": False, "require_candle_confirmation": False, "block_if_4h_opposed": False}
+        if name == "opportunity":
+            cfg["strategies"]["ema_rsi_macd"].update({"long_rsi_min": 48, "long_rsi_max": 72, "short_rsi_min": 28, "short_rsi_max": 52})
+            cfg["strategies"]["breakout_volume"]["volume_multiplier"] = 1.2
+        profiles.append((name, cfg))
+    return profiles
+
+
+def label_signal_quality(results):
+    """Heuristic confluence grade, not a statistically calibrated win probability."""
+    grouped = {}
+    for item in results:
+        grouped.setdefault((item.get("profile"), item["market"], item["symbol"]), {})[item["timeframe"]] = item
+    for frames in grouped.values():
+        for tf in ("15m", "5m"):
+            item = frames.get(tf)
+            if not item:
+                continue
+            votes = item.get("strategy_votes", {})
+            total = max(1, int(votes.get("bullish", 0)) + int(votes.get("bearish", 0)))
+            agreeing = max(int(votes.get("bullish", 0)), int(votes.get("bearish", 0)))
+            score = 35 + int(25 * agreeing / total)
+            one_hour = frames.get("1h")
+            if one_hour and one_hour.get("direction") == item.get("direction") and item.get("direction") in ("LONG", "SHORT"):
+                score += 20
+            four_hour = frames.get("4h")
+            if four_hour and four_hour.get("direction") == item.get("direction") and item.get("direction") in ("LONG", "SHORT"):
+                score += 10
+            vwap, price = item.get("indicators", {}).get("vwap20"), item.get("price")
+            if vwap is not None and price is not None and ((item.get("direction") == "LONG" and price > vwap) or (item.get("direction") == "SHORT" and price < vwap)):
+                score += 5
+            candle_open = item.get("candle_open")
+            if candle_open is not None and ((item.get("direction") == "LONG" and price > candle_open) or (item.get("direction") == "SHORT" and price < candle_open)):
+                score += 5
+            score = min(100, score)
+            item["signal_quality_score"] = score
+            item["signal_quality"] = "HIGH" if score >= 80 else "MEDIUM" if score >= 60 else "LOW"
+            item["signal_quality_note"] = "Heuristic confluence score; not a win probability."
+    return results
+
+
 def main():
     cfg = load_config()
     os.makedirs(REPORT_DIR, exist_ok=True)
@@ -831,23 +885,28 @@ def main():
         print(f"{market} matched assets: {len(matched.get(market, []))}")
 
     pause = max(0.0, float(cfg["scanner"].get("request_pause_seconds", 0.15)))
+    profiles = strategy_profiles(cfg)
     for market in cfg["markets"]:
         for symbol in matched.get(market, []):
+            raw_by_tf = {}
             for timeframe in cfg["timeframes"]:
                 try:
-                    result = analyze_one(market, symbol, timeframe, cfg)
-                    results.append(result)
-                    print(
-                        f"{market:7} {symbol:12} {timeframe:4} "
-                        f"{result['signal']:9} price={result['price']}"
-                    )
+                    raw_by_tf[timeframe] = fetch_candles(market, symbol, timeframe, int(cfg["scanner"]["candle_limit"]), cfg)
                 except Exception as exc:
-                    msg = f"{market} {symbol} {timeframe}: {exc}"
-                    errors.append(msg)
-                    print("ERROR:", msg)
+                    errors.append(f"{market} {symbol} {timeframe}: {exc}")
                 time.sleep(pause)
-
-    results = apply_multi_timeframe_filter(results, cfg)
+            for profile_name, profile_cfg in profiles:
+                for timeframe, raw_data in raw_by_tf.items():
+                    try:
+                        result = analyze_one(market, symbol, timeframe, profile_cfg, raw_data=raw_data)
+                        result["profile"] = profile_name
+                        result["profile_label_fa"] = profile_cfg["profile"]["label_fa"]
+                        results.append(result)
+                    except Exception as exc:
+                        errors.append(f"{market} {symbol} {timeframe} [{profile_name}]: {exc}")
+    for profile_name, profile_cfg in profiles:
+        apply_multi_timeframe_filter([r for r in results if r.get("profile") == profile_name], profile_cfg)
+    results = label_signal_quality(results)
     news_items = fetch_news(cfg)
     telegram_status = send_telegram_alerts(results)
 
@@ -926,59 +985,6 @@ def main():
         raise SystemExit("No valid WEEX market analyses were produced.")
     if errors:
         log.warning(f"Completed with {len(errors)} analysis/API errors. Check report.")
-
-
-def strategy_profiles(base_cfg):
-    """Three parallel profiles; capital and risk controls stay identical."""
-    import copy
-    profiles = []
-    for name, label in (("strict", "محافظه‌کارانه"), ("balanced", "متعادل"), ("opportunity", "فرصت‌محور")):
-        cfg = copy.deepcopy(base_cfg)
-        cfg["profile"] = {"id": name, "label_fa": label}
-        if name == "strict":
-            cfg["scanner"]["min_strategy_votes"] = 2
-            cfg["entry_filters"] = {"require_vwap_alignment": True, "require_candle_confirmation": True, "block_if_4h_opposed": True}
-        else:
-            cfg["scanner"]["min_strategy_votes"] = 1
-            cfg["entry_filters"] = {"require_vwap_alignment": False, "require_candle_confirmation": False, "block_if_4h_opposed": False}
-        if name == "opportunity":
-            cfg["strategies"]["ema_rsi_macd"].update({"long_rsi_min": 48, "long_rsi_max": 72, "short_rsi_min": 28, "short_rsi_max": 52})
-            cfg["strategies"]["breakout_volume"]["volume_multiplier"] = 1.2
-        profiles.append((name, cfg))
-    return profiles
-
-
-def label_signal_quality(results):
-    """Heuristic confluence grade, not a statistically calibrated win probability."""
-    grouped = {}
-    for item in results:
-        grouped.setdefault((item.get("profile"), item["market"], item["symbol"]), {})[item["timeframe"]] = item
-    for frames in grouped.values():
-        for tf in ("15m", "5m"):
-            item = frames.get(tf)
-            if not item:
-                continue
-            votes = item.get("strategy_votes", {})
-            total = max(1, int(votes.get("bullish", 0)) + int(votes.get("bearish", 0)))
-            agreeing = max(int(votes.get("bullish", 0)), int(votes.get("bearish", 0)))
-            score = 35 + int(25 * agreeing / total)
-            one_hour = frames.get("1h")
-            if one_hour and one_hour.get("direction") == item.get("direction") and item.get("direction") in ("LONG", "SHORT"):
-                score += 20
-            four_hour = frames.get("4h")
-            if four_hour and four_hour.get("direction") == item.get("direction") and item.get("direction") in ("LONG", "SHORT"):
-                score += 10
-            vwap, price = item.get("indicators", {}).get("vwap20"), item.get("price")
-            if vwap is not None and price is not None and ((item.get("direction") == "LONG" and price > vwap) or (item.get("direction") == "SHORT" and price < vwap)):
-                score += 5
-            candle_open = item.get("candle_open")
-            if candle_open is not None and ((item.get("direction") == "LONG" and price > candle_open) or (item.get("direction") == "SHORT" and price < candle_open)):
-                score += 5
-            score = min(100, score)
-            item["signal_quality_score"] = score
-            item["signal_quality"] = "HIGH" if score >= 80 else "MEDIUM" if score >= 60 else "LOW"
-            item["signal_quality_note"] = "Heuristic confluence score; not a win probability."
-    return results
 
 
 if __name__ == "__main__":
