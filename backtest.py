@@ -1123,6 +1123,7 @@ def run_backtest(cfg, symbols=None, markets=None, days=None):
     columns = [
         "profile", "market", "symbol", "period", "direction", "signal_time", "entry_time",
         "exit_time", "entry_price", "exit_price", "stop_loss", "take_profit",
+        "indicator_confirmation_score", "indicator_confirmation_out_of", "indicator_confirmation_label",
         "quantity", "actual_initial_risk_usdt", "gross_pnl_usdt",
         "estimated_fees_usdt", "funding_fee_usdt", "net_pnl_usdt", "daily_realized_pnl_after_trade_usdt", "daily_loss_guard_triggered", "market_regime", "r_multiple",
         "exit_reason", "holding_hours"
@@ -1143,7 +1144,9 @@ def run_backtest(cfg, symbols=None, markets=None, days=None):
     with open(portfolio_csv_path, "w", newline="", encoding="utf-8-sig") as handle:
         portfolio_columns = [
             "profile", "market", "symbol", "direction", "signal_quality",
-            "signal_quality_score", "entry_time", "exit_time", "accepted",
+            "signal_quality_score", "indicator_confirmation_score",
+            "indicator_confirmation_out_of", "indicator_confirmation_label",
+            "entry_time", "exit_time", "accepted",
             "rejection_reason", "portfolio_scale", "quantity",
             "actual_initial_risk_usdt", "portfolio_notional_usdt",
             "gross_pnl_usdt", "estimated_fees_usdt", "funding_fee_usdt",
