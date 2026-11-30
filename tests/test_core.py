@@ -1,6 +1,7 @@
 import unittest
 
 import main
+import backtest
 
 
 def config():
@@ -261,6 +262,11 @@ class CoreTests(unittest.TestCase):
 
     def test_non_http_error_is_not_classified_as_unsupported_symbol(self):
         self.assertFalse(main.is_unsupported_market_symbol_error(ValueError("bad data")))
+
+
+    def test_portfolio_quantity_rejects_values_below_recorded_precision(self):
+        self.assertEqual(backtest.portfolio_quantity_for_limits(1, 1e12, 100, 100), 0.0)
+        self.assertGreater(backtest.portfolio_quantity_for_limits(1, 10, 100, 100), 0.0)
 
 
 if __name__ == "__main__":
