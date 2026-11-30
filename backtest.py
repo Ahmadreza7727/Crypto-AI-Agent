@@ -153,7 +153,7 @@ def simulate_period(market, df15, df1h, df4h, cfg, start_index, end_index, fee_r
     times1h = (df1h["time"].astype("int64") // 1_000_000).tolist()
     times4h = (df4h["time"].astype("int64") // 1_000_000).tolist()
     filters = cfg.get("entry_filters", {})
-    require_4h = bool(filters.get("require_4h_alignment", False))
+    block_if_4h_opposed = bool(filters.get("block_if_4h_opposed", False))
     require_vwap = bool(filters.get("require_vwap_alignment", False))
     require_candle = bool(filters.get("require_candle_confirmation", False))
     trades = []
@@ -176,13 +176,15 @@ def simulate_period(market, df15, df1h, df4h, cfg, start_index, end_index, fee_r
             continue
 
         signal_row = df15.iloc[i]
-        if require_4h:
+        if block_if_4h_opposed:
             four_hour_index = map_closed_context_index(
                 times4h, times15, i, 14_400_000
             )
-            if four_hour_index < 60 or direction_at(df4h, four_hour_index, cfg) != entry_direction:
-                i += 1
-                continue
+            if four_hour_index >= 60:
+                four_hour_direction = direction_at(df4h, four_hour_index, cfg)
+                if four_hour_direction in ("LONG", "SHORT") and four_hour_direction != entry_direction:
+                    i += 1
+                    continue
         if require_vwap:
             vwap = signal_row["VWAP20"]
             close = float(signal_row["close"])
