@@ -182,5 +182,55 @@
     "min_break_volume_ratio": 1.1,
     "min_stop_atr": 0.35,
     "max_stop_atr": 2.5
+  },
+  "strategy_lab": {
+    "enabled": true,
+    "liquidity_sweep": {
+      "swing_left": 3,
+      "swing_right": 3,
+      "level_lookback_bars": 48,
+      "min_sweep_depth_atr": 0.05,
+      "max_sweep_depth_atr": 0.8,
+      "reclaim_buffer_atr": 0.02,
+      "min_rejection_body_ratio": 0.2,
+      "close_location_min": 0.65,
+      "stop_buffer_atr": 0.15,
+      "min_stop_atr": 0.35,
+      "max_stop_atr": 2.5,
+      "risk_reward_ratio": 2
+    },
+    "trend_pullback": {
+      "swing_left": 3,
+      "swing_right": 3,
+      "pullback_tolerance_atr": 0.45,
+      "min_body_ratio": 0.25,
+      "close_location": 0.6,
+      "stop_buffer_atr": 0.15,
+      "min_stop_atr": 0.35,
+      "max_stop_atr": 2.5,
+      "risk_reward_ratio": 2
+    },
+    "range_reversion": {
+      "range_lookback_bars": 32,
+      "edge_fraction": 0.18,
+      "max_range_width_atr": 12,
+      "min_body_ratio": 0.2,
+      "close_location": 0.6,
+      "min_reward_risk": 1.25,
+      "stop_buffer_atr": 0.15,
+      "min_stop_atr": 0.35,
+      "max_stop_atr": 2.5
+    },
+    "volatility_expansion": {
+      "compression_lookback_bars": 20,
+      "compression_percentile_ratio": 0.3,
+      "min_volume_ratio": 1.15,
+      "min_body_ratio": 0.45,
+      "close_location": 0.7,
+      "stop_buffer_atr": 0.15,
+      "min_stop_atr": 0.35,
+      "max_stop_atr": 2.5,
+      "risk_reward_ratio": 2
+    }
   }
 }
