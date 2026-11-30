@@ -529,6 +529,26 @@ def summarize_trades(trades):
     }
 
 
+
+def aggregate_profile_results(reports, period="out_of_sample"):
+    """Aggregate independent symbol/market trades; explicitly not a portfolio simulation."""
+    aggregates = []
+    profiles = sorted({item["profile"] for item in reports})
+    for profile in profiles:
+        trades = []
+        for item in reports:
+            if item["profile"] == profile:
+                trades.extend(item.get(f"{period}_trades", []))
+        trades.sort(key=lambda trade: trade["exit_time"])
+        aggregates.append({
+            "profile": profile,
+            "period": period,
+            **summarize_trades(trades),
+            "scope": "Independent per-symbol/per-market simulations; not combined portfolio equity or concurrent-position accounting."
+        })
+    return aggregates
+
+
 def run_backtest(cfg, symbols=None, markets=None, days=None):
     bt_cfg = cfg.get("backtest", {})
     symbols = symbols or bt_cfg.get("symbols", ["BTC", "ETH", "BNB", "SOL", "XRP"])
@@ -635,6 +655,7 @@ def run_backtest(cfg, symbols=None, markets=None, days=None):
             "position_sizing": "isolated per-symbol test using configured capital and risk; not a combined portfolio simulation",
         },
         "results": reports,
+        "profile_aggregates": aggregate_profile_results(reports, "out_of_sample"),
         "errors": errors,
         "warning": "Research estimate only. A 70/30 chronological split is not proof of future profitability. Verify actual exchange fees, funding, slippage and contract rules.",
     }
