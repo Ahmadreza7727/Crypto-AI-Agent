@@ -8,6 +8,7 @@ import argparse
 import bisect
 import csv
 import json
+import math
 import os
 import time
 from datetime import datetime, timezone
@@ -619,6 +620,9 @@ def simulate_price_action_period(market, df15, df1h, df5m, df4h, cfg, start_inde
     times1h = (df1h["time"].astype("int64") // 1_000_000).tolist()
     times5m = (df5m["time"].astype("int64") // 1_000_000).tolist()
     times4h = (df4h["time"].astype("int64") // 1_000_000).tolist()
+    closes1h = [x + 3_600_000 for x in times1h]
+    closes5m = [x + 300_000 for x in times5m]
+    closes4h = [x + 14_400_000 for x in times4h]
     setup_cfg = cfg.get("price_action_strategy", {})
     trades = []
     i = max(40, int(start_index))
@@ -626,15 +630,9 @@ def simulate_price_action_period(market, df15, df1h, df5m, df4h, cfg, start_inde
 
     while i < stop_at - 1:
         decision_ms = times15[i] + 900_000
-        hour_index = bisect.bisect_right(
-            [x + 3_600_000 for x in times1h], decision_ms
-        ) - 1
-        four_hour_index = bisect.bisect_right(
-            [x + 14_400_000 for x in times4h], decision_ms
-        ) - 1
-        five_minute_index = bisect.bisect_right(
-            [x + 300_000 for x in times5m], decision_ms
-        ) - 1
+        hour_index = bisect.bisect_right(closes1h, decision_ms) - 1
+        four_hour_index = bisect.bisect_right(closes4h, decision_ms) - 1
+        five_minute_index = bisect.bisect_right(closes5m, decision_ms) - 1
         if hour_index < 29 or four_hour_index < 0 or five_minute_index < 1:
             i += 1
             continue
