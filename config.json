@@ -167,5 +167,15 @@
   },
   "price_action": {
     "indicator_role": "confirmation_only"
+  },
+  "price_action_strategy": {
+    "swing_left": 3,
+    "swing_right": 3,
+    "retest_tolerance_atr": 0.3,
+    "break_max_age_bars": 12,
+    "order_block_lookback": 8,
+    "stop_buffer_atr": 0.15,
+    "risk_reward_ratio": 2,
+    "veto_opposed_4h": true
   }
 }
