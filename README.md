@@ -80,3 +80,8 @@ The scanner now attaches an explainable `price_action` section to each timeframe
 - Heuristic range/spike regime and candidate triangle, channel/flag and head-and-shoulders formations.
 
 These are feature detections, **not yet an autonomous trade strategy**. Pattern names alone do not trigger trades. The initial version intentionally labels formations as candidates and requires later closed-candle confirmation. Order blocks, supply/demand zone validation, harmonic PRZ detection, channel scoring, neckline/breakout validation and price-action-driven backtesting remain subsequent implementation work. The existing indicator/profile signal engine has not yet been replaced; alerts remain paper-only.
+
+
+## Indicator confirmation suite
+
+The scanner now reports RSI(14), MACD(12,26,9) and histogram, EMA/SMA 20/50/100/200, ATR(14), ADX(14), rolling VWAP(20), relative volume(20), and OBV with its EMA trend. These are contextual confirmations, not independent entry triggers. The candle history default is 260 closed bars so the 200-period averages have sufficient data. The backtest and scanner must be evaluated before any indicator is promoted into the entry rules.
