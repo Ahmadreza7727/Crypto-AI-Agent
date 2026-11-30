@@ -117,6 +117,13 @@ class BacktestCoreTests(unittest.TestCase):
         self.assertEqual(entry["signal_quality_score"], 90)
         self.assertEqual(entry["signal_quality"], "HIGH")
 
+    def test_live_regime_classifier_matches_backtest_regime_labels(self):
+        import main
+        routing = {"enabled": True, "adx_range_max": 18, "adx_trend_min": 25, "max_atr_pct": 2.5}
+        self.assertEqual(main.classify_regime({"close": 100, "ATR": 1, "ADX": 30}, routing), "trending")
+        self.assertEqual(main.classify_regime({"close": 100, "ATR": 1, "ADX": 12}, routing), "ranging")
+        self.assertEqual(main.classify_regime({"close": 100, "ATR": 3, "ADX": 30}, routing), "high_volatility")
+
     def test_regime_classifier_identifies_trending_ranging_and_high_volatility(self):
         cfg = {"regime_routing": {"enabled": True, "adx_range_max": 18, "adx_trend_min": 25, "max_atr_pct": 2.5}}
         self.assertEqual(backtest.classify_market_regime({"close": 100, "ATR": 1, "ADX": 30}, cfg), "trending")
