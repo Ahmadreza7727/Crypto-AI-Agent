@@ -114,7 +114,8 @@
     ],
     "fee_rate_pct": 0.06,
     "slippage_pct": 0.02,
-    "max_holding_hours": 24
+    "max_holding_hours": 24,
+    "history_page_size": 1000
   },
   "entry_filters": {
     "require_vwap_alignment": true,
@@ -125,6 +126,7 @@
     "alert_profile": "regime_aware",
     "minimum_signal_quality": "MEDIUM",
     "paper_only": true,
-    "max_alerts_per_run": 10
+    "max_alerts_per_run": 10,
+    "max_signal_age_minutes": 5
   }
 }
