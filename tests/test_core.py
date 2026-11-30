@@ -65,6 +65,16 @@ class CoreTests(unittest.TestCase):
         entry = next(x for x in filtered if x["timeframe"] == "5m")
         self.assertEqual(entry["signal"], "WAIT")
 
+    def test_1h_is_context_only_but_keeps_direction_for_alignment(self):
+        rows = [result("1h", "LONG"), result("15m", "LONG")]
+        filtered = main.apply_multi_timeframe_filter(rows, config())
+        one_hour = next(x for x in filtered if x["timeframe"] == "1h")
+        fifteen = next(x for x in filtered if x["timeframe"] == "15m")
+        self.assertEqual(one_hour["direction"], "LONG")
+        self.assertEqual(one_hour["signal"], "CONTEXT_ONLY")
+        self.assertIsNone(one_hour["trade_plan"]["entry"])
+        self.assertEqual(fifteen["signal"], "BUY")
+
     def test_4h_is_context_only(self):
         rows = [result("4h", "LONG")]
         filtered = main.apply_multi_timeframe_filter(rows, config())
