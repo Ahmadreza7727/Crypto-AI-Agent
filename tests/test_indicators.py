@@ -33,6 +33,19 @@ class IndicatorSuiteTests(unittest.TestCase):
             self.assertIn(column, df.columns)
             self.assertTrue(pd.notna(row[column]), column)
 
+    def test_indicator_confirmation_is_directional_and_non_executing(self):
+        df = main.calculate_indicators(self.make_candles())
+        row = df.iloc[-1].copy()
+        row["EMA20"], row["EMA50"], row["EMA200"] = 110.0, 105.0, 100.0
+        row["MACD_HIST"], row["RSI"] = 1.0, 60.0
+        row["OBV_TREND"], row["ADX"], row["RELATIVE_VOLUME20"] = 5.0, 28.0, 1.6
+        long_score = main.indicator_confirmation(row, "LONG")
+        short_score = main.indicator_confirmation(row, "SHORT")
+        self.assertEqual(long_score["label"], "supportive")
+        self.assertLess(short_score["score"], long_score["score"])
+        self.assertIn("does not veto", long_score["note"])
+        self.assertEqual(main.indicator_confirmation(row, "WAIT")["label"], "not_scored")
+
     def test_indicator_snapshot_is_json_safe_and_explained(self):
         df = main.calculate_indicators(self.make_candles())
         snapshot = main.indicator_snapshot(df.iloc[-1])
