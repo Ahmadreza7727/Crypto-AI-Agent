@@ -1255,7 +1255,7 @@ def run_backtest(cfg, symbols=None, markets=None, days=None):
             "funding_source": "WEEX historical /capi/v3/market/fundingRate; actual settlement timestamps, rates and mark prices",
             "funding_fees_included_for_spot": False,
             "daily_loss_limit_pct_per_symbol_simulation": float(cfg["risk"].get("daily_loss_limit_pct", 3.0)),
-            "daily_loss_guard_scope": "per-symbol guard for baseline metrics plus a shared daily realized-loss guard in the alert-profile portfolio simulation",
+            "daily_loss_guard_scope": "per-symbol guard in both baseline and price-action independent simulations; separate shared daily realized-loss guards in both portfolio simulations",
             "portfolio_correlation_or_concurrent_capital_constraints_included": True,
             "cross_asset_correlation_model_included": False,
             "mark_to_market_drawdown_and_liquidation_model_included": False,
@@ -1347,6 +1347,8 @@ def run_backtest(cfg, symbols=None, markets=None, days=None):
         writer = csv.DictWriter(handle, fieldnames=portfolio_columns, extrasaction="ignore")
         writer.writeheader()
         for decision in portfolio["decisions"]:
+            writer.writerow(decision)
+        for decision in price_action_portfolio["decisions"]:
             writer.writerow(decision)
 
     report["json_report"] = json_path
