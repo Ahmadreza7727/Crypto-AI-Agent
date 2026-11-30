@@ -58,7 +58,7 @@
     }
   },
   "risk": {
-    "capital_usdt": 250,
+    "capital_usdt": 100,
     "risk_per_trade_pct": 1,
     "atr_stop_multiplier": 1.5,
     "risk_reward_ratio": 2,
