@@ -866,9 +866,10 @@ def export_csv(results, report_dir, timestamp):
     )
     columns = [
         "profile", "profile_label_fa", "signal_quality", "signal_quality_score",
+        "market_regime", "adx", "news_risk_flag", "news_risk_reason",
         "exchange", "market", "symbol", "timeframe", "candle_time",
         "price", "direction", "signal", "rsi", "atr", "entry",
-        "stop_loss", "take_profit", "risk_amount_usdt",
+        "stop_loss", "take_profit", "risk_amount_usdt", "estimated_all_in_risk_usdt",
         "estimated_position_value_usdt", "filter_reason"
     ]
     with open(path, "w", newline="", encoding="utf-8-sig") as handle:
