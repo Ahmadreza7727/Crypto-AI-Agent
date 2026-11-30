@@ -1,6 +1,9 @@
 import unittest
 
-from strategy_lab import (\n    evaluate_liquidity_sweep, evaluate_trend_pullback,\n    evaluate_range_reversion, evaluate_volatility_expansion,\n)
+from strategy_lab import (
+    evaluate_liquidity_sweep, evaluate_trend_pullback,
+    evaluate_range_reversion, evaluate_volatility_expansion,
+)
 
 
 def base_rows(n=50):
