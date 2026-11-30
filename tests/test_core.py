@@ -81,7 +81,7 @@ class CoreTests(unittest.TestCase):
 
     def test_4h_context_can_veto_opposing_15m_entry(self):
         cfg = config()
-        cfg["entry_filters"] = {"require_4h_alignment": True}
+        cfg["entry_filters"] = {"block_if_4h_opposed": True}
         rows = [
             result("1h", "LONG"),
             result("15m", "LONG"),
@@ -90,7 +90,7 @@ class CoreTests(unittest.TestCase):
         filtered = main.apply_multi_timeframe_filter(rows, cfg)
         entry = next(x for x in filtered if x["timeframe"] == "15m")
         self.assertEqual(entry["signal"], "WAIT")
-        self.assertIn("4h context", entry["filter_reason"])
+        self.assertIn("4h context opposes", entry["filter_reason"])
 
     def test_vwap_filter_blocks_long_below_vwap(self):
         cfg = config()
