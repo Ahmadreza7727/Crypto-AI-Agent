@@ -1,4 +1,4 @@
-# Crypto AI Agent V5
+# Crypto AI Agent V6
 
 A read-only crypto market scanner for **WEEX Spot** and **WEEX USDT Futures**. It produces analysis and risk plans; it never submits exchange orders.
 
@@ -11,7 +11,7 @@ A read-only crypto market scanner for **WEEX Spot** and **WEEX USDT Futures**. I
 - Enforces multi-timeframe alignment: **1h is the directional filter, 15m is the primary entry timeframe, 5m entries must agree with both 1h and 15m, and 4h is context-only and can veto an opposing entry without creating its own entry signal**.
 - Creates ATR-based stop/target and position-size estimates using the configured capital and risk percentage.
 - Writes timestamped JSON and CSV reports; optional RSS headlines and Telegram alerts are supported.
-- Runs on GitHub Actions every 15 minutes on a best-effort basis and includes offline unit tests. GitHub may delay scheduled runs, so this is not a guaranteed real-time alerting service.
+- Runs on GitHub Actions every 5 minutes on a best-effort basis and includes offline unit tests. GitHub may delay scheduled runs, so this is not a guaranteed real-time alerting service.
 
 ## Important limitations
 
@@ -45,8 +45,8 @@ Alerts are sent only for filtered 15m/5m signals. Without both values, Telegram 
 ## Reports
 
 Reports are written to `reports/`:
-- `weex_v5_market_*.json`
-- `weex_v5_signals_*.csv`
+- `weex_v6_market_*.json`
+- `weex_v6_signals_*.csv`
 
 ## Historical backtest
 
