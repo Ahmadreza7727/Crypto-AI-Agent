@@ -89,8 +89,8 @@
     "max_holding_hours": 24
   },
   "entry_filters": {
-    "require_4h_alignment": true,
     "require_vwap_alignment": true,
-    "require_candle_confirmation": true
+    "require_candle_confirmation": true,
+    "block_if_4h_opposed": true
   }
 }
