@@ -612,7 +612,7 @@ def apply_multi_timeframe_filter(results, cfg):
         ] = result
 
     filters = cfg.get("entry_filters", {})
-    require_4h = bool(filters.get("require_4h_alignment", False))
+    block_if_4h_opposed = bool(filters.get("block_if_4h_opposed", False))
     require_vwap = bool(filters.get("require_vwap_alignment", False))
     require_candle = bool(filters.get("require_candle_confirmation", False))
 
@@ -650,12 +650,13 @@ def apply_multi_timeframe_filter(results, cfg):
                 reasons.append("higher-timeframe direction mismatch")
 
             direction = item.get("direction")
-            if require_4h and (
-                four_hour is None
-                or four_hour.get("direction") not in ("LONG", "SHORT")
-                or four_hour.get("direction") != direction
+            if (
+                block_if_4h_opposed
+                and four_hour is not None
+                and four_hour.get("direction") in ("LONG", "SHORT")
+                and four_hour.get("direction") != direction
             ):
-                reasons.append("4h context is not aligned")
+                reasons.append("4h context opposes the entry direction")
 
             if require_vwap:
                 vwap = item.get("indicators", {}).get("vwap20")
