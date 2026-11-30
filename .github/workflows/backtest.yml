@@ -27,9 +27,9 @@ jobs:
           pip install -r requirements.txt
       - name: Run unit tests
         run: python -m unittest discover -s tests -v
-      - name: Run backtest smoke test
+      - name: Run full configured backtest on pull requests
         if: github.event_name == 'pull_request'
-        run: python backtest.py --days 30 --symbols BTC ETH --markets SPOT FUTURES
+        run: python backtest.py
       - name: Run scheduled or manual backtest
         if: github.event_name != 'pull_request'
         run: python backtest.py
