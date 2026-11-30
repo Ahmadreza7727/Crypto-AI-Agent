@@ -592,6 +592,7 @@ def analyze_one(market, symbol, timeframe, cfg, raw_data=None):
         },
         "strategy_votes": {
             "bullish": int(bullish), "bearish": int(bearish),
+            "enabled": len(votes),
             "minimum_required": min_votes
         },
         "direction": direction,
@@ -825,9 +826,10 @@ def label_signal_quality(results):
             if not item:
                 continue
             votes = item.get("strategy_votes", {})
-            total = max(1, int(votes.get("bullish", 0)) + int(votes.get("bearish", 0)))
+            enabled = max(1, int(votes.get("enabled", 2)))
             agreeing = max(int(votes.get("bullish", 0)), int(votes.get("bearish", 0)))
-            score = 35 + int(25 * agreeing / total)
+            # Neutral strategies count too: one vote out of two is not full consensus.
+            score = int(40 * min(agreeing, enabled) / enabled)
             one_hour = frames.get("1h")
             if one_hour and one_hour.get("direction") == item.get("direction") and item.get("direction") in ("LONG", "SHORT"):
                 score += 20
@@ -836,14 +838,14 @@ def label_signal_quality(results):
                 score += 10
             vwap, price = item.get("indicators", {}).get("vwap20"), item.get("price")
             if vwap is not None and price is not None and ((item.get("direction") == "LONG" and price > vwap) or (item.get("direction") == "SHORT" and price < vwap)):
-                score += 5
+                score += 10
             candle_open = item.get("candle_open")
             if candle_open is not None and ((item.get("direction") == "LONG" and price > candle_open) or (item.get("direction") == "SHORT" and price < candle_open)):
-                score += 5
+                score += 10
             score = min(100, score)
             item["signal_quality_score"] = score
-            item["signal_quality"] = "HIGH" if score >= 80 else "MEDIUM" if score >= 60 else "LOW"
-            item["signal_quality_note"] = "Heuristic confluence score; not a win probability."
+            item["signal_quality"] = "HIGH" if score >= 75 else "MEDIUM" if score >= 55 else "LOW"
+            item["signal_quality_note"] = "Confluence heuristic; neutral strategies count against consensus. Not a win probability."
     return results
 
 
