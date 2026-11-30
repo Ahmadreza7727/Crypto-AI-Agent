@@ -866,7 +866,7 @@ def fetch_news(cfg):
 
 def export_csv(results, report_dir, timestamp):
     path = os.path.join(
-        report_dir, timestamp.strftime("weex_v5_signals_%Y%m%d_%H%M%S.csv")
+        report_dir, timestamp.strftime("weex_v6_signals_%Y%m%d_%H%M%S.csv")
     )
     columns = [
         "profile", "profile_label_fa", "signal_quality", "signal_quality_score",
@@ -898,25 +898,59 @@ def export_csv(results, report_dir, timestamp):
     return path
 
 
-def select_telegram_alerts(results, cfg):
-    """Select one configured research profile and deduplicate its actionable alerts."""
+def select_telegram_alerts(results, cfg, now=None):
+    """Select fresh, deduplicated paper alerts from one configured profile."""
     alert_cfg = cfg.get("telegram", {})
     selected_profile = str(alert_cfg.get("alert_profile", "regime_aware"))
     minimum_quality = str(alert_cfg.get("minimum_signal_quality", "MEDIUM")).upper()
     quality_rank = {"LOW": 1, "MEDIUM": 2, "HIGH": 3}
     minimum_rank = quality_rank.get(minimum_quality, 2)
     max_alerts = max(1, int(alert_cfg.get("max_alerts_per_run", 10)))
-    candidates = [
-        item for item in results
-        if item.get("profile") == selected_profile
-        and item.get("timeframe") in ("15m", "5m")
-        and item.get("signal") in ("BUY", "SHORT")
-        and not item.get("news_risk_flag", False)
-        and item.get("trade_plan", {}).get("entry") is not None
-        and quality_rank.get(str(item.get("signal_quality", "LOW")).upper(), 0) >= minimum_rank
-    ]
-    # Prefer the primary 15m setup; use 5m only when no 15m alert exists for that market/symbol/direction.
-    candidates.sort(key=lambda item: 0 if item.get("timeframe") == "15m" else 1)
+    max_age_minutes = max(0.5, float(alert_cfg.get("max_signal_age_minutes", 5)))
+    now = now or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    else:
+        now = now.astimezone(timezone.utc)
+
+    candidates = []
+    for item in results:
+        timeframe = item.get("timeframe")
+        if item.get("profile") != selected_profile:
+            continue
+        if timeframe not in ("15m", "5m"):
+            continue
+        if item.get("signal") not in ("BUY", "SHORT"):
+            continue
+        if item.get("news_risk_flag", False):
+            continue
+        if item.get("trade_plan", {}).get("entry") is None:
+            continue
+        if quality_rank.get(str(item.get("signal_quality", "LOW")).upper(), 0) < minimum_rank:
+            continue
+
+        # A stateless freshness window prevents the same closed candle being
+        # re-alerted on each five-minute workflow run. Missing timestamps fail closed.
+        try:
+            candle_time = datetime.fromisoformat(
+                str(item.get("candle_time", "")).replace("Z", "+00:00")
+            )
+            if candle_time.tzinfo is None:
+                continue
+            candle_close_ts = candle_time.timestamp() + timeframe_ms(timeframe) / 1000.0
+            age_minutes = (now.timestamp() - candle_close_ts) / 60.0
+            if age_minutes < 0 or age_minutes >= max_age_minutes:
+                continue
+        except (TypeError, ValueError, OverflowError):
+            continue
+
+        candidates.append(item)
+
+    # Prefer 15m, then higher heuristic grades; 5m is only a fallback.
+    candidates.sort(key=lambda item: (
+        0 if item.get("timeframe") == "15m" else 1,
+        -int(item.get("signal_quality_score", 0) or 0)
+    ))
     selected = []
     seen = set()
     for item in candidates:
@@ -1167,7 +1201,7 @@ def main():
         }
     }
 
-    filename = timestamp.strftime("weex_v5_market_%Y%m%d_%H%M%S.json")
+    filename = timestamp.strftime("weex_v6_market_%Y%m%d_%H%M%S.json")
     report_path = os.path.join(REPORT_DIR, filename)
     with open(report_path, "w", encoding="utf-8") as f:
         json.dump(report, f, indent=2, ensure_ascii=False)
