@@ -172,3 +172,130 @@ def evaluate_liquidity_sweep(rows_15m, rows_1h=None, rows_5m=None, rows_4h=None,
         "risk_reward": rr, "requires_manual_execution": True,
         "note": "Research candidate only; enter no earlier than the next candle open.",
     }
+
+
+def _rows(data):
+    if data is None:
+        return []
+    return list(data.to_dict("records") if hasattr(data, "to_dict") else data)
+
+
+def _finish_setup(direction, entry, stop, atr, cfg, setup, reason):
+    if direction == "LONG" and not stop < entry:
+        return {"ready": True, "direction": "WAIT", "reason": "invalid_long_stop"}
+    if direction == "SHORT" and not stop > entry:
+        return {"ready": True, "direction": "WAIT", "reason": "invalid_short_stop"}
+    risk = abs(entry - stop)
+    if atr <= 0 or risk < float(cfg.get("min_stop_atr", 0.35))*atr or risk > float(cfg.get("max_stop_atr", 2.5))*atr:
+        return {"ready": True, "direction": "WAIT", "reason": "stop_distance_out_of_bounds"}
+    rr = float(cfg.get("risk_reward_ratio", 2.0))
+    target = entry + risk*rr if direction == "LONG" else entry-risk*rr
+    return {"ready": True, "direction": direction, "reason": reason, "setup": setup,
+            "entry_reference": entry, "stop_reference": stop, "target_reference": target,
+            "risk_reward": rr, "requires_manual_execution": True}
+
+
+def evaluate_trend_pullback(rows_15m, rows_1h=None, rows_5m=None, rows_4h=None, cfg=None):
+    cfg = cfg or {}
+    rows, h1 = _rows(rows_15m), _rows(rows_1h)
+    if len(rows) < 35 or len(h1) < 30:
+        return {"ready": False, "direction": "WAIT", "reason": "insufficient_closed_history"}
+    atr = _num(rows[-1], "ATR", _atr(rows))
+    if atr <= 0:
+        return {"ready": True, "direction": "WAIT", "reason": "atr_unavailable"}
+    structure = _structure(h1, int(cfg.get("swing_left", 3)), int(cfg.get("swing_right", 3)))
+    if structure not in ("uptrend", "downtrend"):
+        return {"ready": True, "direction": "WAIT", "reason": "no_confirmed_htf_trend"}
+    direction = "LONG" if structure == "uptrend" else "SHORT"
+    closes = [_num(x, "close") for x in rows[-21:-1]]
+    mean20 = sum(closes)/len(closes)
+    cur, prev = rows[-1], rows[-2]
+    near = abs(_num(cur, "low" if direction == "LONG" else "high") - mean20) <= float(cfg.get("pullback_tolerance_atr", 0.45))*atr
+    confirmed, body, loc = _candle_confirmed(cur, prev, direction, float(cfg.get("min_body_ratio", 0.25)), float(cfg.get("close_location", 0.60)))
+    if not near or not confirmed:
+        return {"ready": True, "direction": "WAIT", "reason": "no_pullback_rejection"}
+    swing_rows = rows[-12:-1]
+    stop = (min(_num(x, "low") for x in swing_rows) - 0.15*atr) if direction == "LONG" else (max(_num(x, "high") for x in swing_rows) + 0.15*atr)
+    return _finish_setup(direction, _num(cur, "close"), stop, atr, cfg,
+        {"setup":"trend_pullback_continuation","htf_structure":structure,"mean20":mean20,"body_ratio":body,"close_location":loc},
+        "closed_candle_trend_pullback_rejection")
+
+
+def evaluate_range_reversion(rows_15m, rows_1h=None, rows_5m=None, rows_4h=None, cfg=None):
+    cfg = cfg or {}
+    rows = _rows(rows_15m)
+    lookback = int(cfg.get("range_lookback_bars", 32))
+    if len(rows) < lookback + 2:
+        return {"ready": False, "direction": "WAIT", "reason": "insufficient_closed_history"}
+    atr = _num(rows[-1], "ATR", _atr(rows))
+    prior = rows[-lookback-1:-1]
+    top = max(_num(x,"high") for x in prior)
+    bottom = min(_num(x,"low") for x in prior)
+    width = top-bottom
+    if atr <= 0 or width/atr > float(cfg.get("max_range_width_atr", 12.0)):
+        return {"ready": True, "direction": "WAIT", "reason": "range_too_wide_or_atr_missing"}
+    cur, prev = rows[-1], rows[-2]
+    edge = float(cfg.get("edge_fraction", 0.18))
+    close = _num(cur,"close")
+    if close <= bottom + width*edge:
+        direction="LONG"
+        valid = _num(cur,"low") < bottom + width*edge and close > bottom + width*edge
+    elif close >= top - width*edge:
+        direction="SHORT"
+        valid = _num(cur,"high") > top - width*edge and close < top - width*edge
+    else:
+        return {"ready": True, "direction":"WAIT","reason":"not_at_range_edge"}
+    confirmed, body, loc = _candle_confirmed(cur, prev, direction, float(cfg.get("min_body_ratio",0.20)), float(cfg.get("close_location",0.60)))
+    if not valid or not confirmed:
+        return {"ready": True, "direction":"WAIT","reason":"no_failed_break_reclaim"}
+    stop = _num(cur,"low")-0.15*atr if direction=="LONG" else _num(cur,"high")+0.15*atr
+    entry=close
+    # Mean-reversion target is the range midpoint; reject poor reward/risk.
+    target=(top+bottom)/2
+    risk=abs(entry-stop)
+    reward=abs(target-entry)
+    if reward < float(cfg.get("min_reward_risk",1.25))*max(risk,1e-12):
+        return {"ready":True,"direction":"WAIT","reason":"midpoint_reward_too_small"}
+    return {"ready":True,"direction":direction,"reason":"range_edge_failed_break_reclaim",
+        "setup":{"setup":"range_boundary_mean_reversion","range_high":top,"range_low":bottom,"midpoint":target,"body_ratio":body,"close_location":loc},
+        "entry_reference":entry,"stop_reference":stop,"target_reference":target,
+        "risk_reward":reward/risk,"requires_manual_execution":True}
+
+
+def evaluate_volatility_expansion(rows_15m, rows_1h=None, rows_5m=None, rows_4h=None, cfg=None):
+    cfg=cfg or {}
+    rows=_rows(rows_15m)
+    lookback=int(cfg.get("compression_lookback_bars",20))
+    if len(rows)<lookback+25:
+        return {"ready":False,"direction":"WAIT","reason":"insufficient_closed_history"}
+    atr=_num(rows[-1],"ATR",_atr(rows))
+    prior=rows[-lookback-1:-1]
+    high=max(_num(x,"high") for x in prior)
+    low=min(_num(x,"low") for x in prior)
+    prior_width=high-low
+    historical_widths=[]
+    for end in range(max(lookback,len(rows)-80),len(rows)-lookback):
+        chunk=rows[end-lookback:end]
+        historical_widths.append(max(_num(x,"high") for x in chunk)-min(_num(x,"low") for x in chunk))
+    if not historical_widths or atr<=0:
+        return {"ready":True,"direction":"WAIT","reason":"compression_reference_missing"}
+    compression_ratio=float(cfg.get("compression_percentile_ratio",0.70))
+    sorted_widths=sorted(historical_widths)
+    threshold=sorted_widths[max(0,int((len(sorted_widths)-1)*compression_ratio))]
+    cur,prev=rows[-1],rows[-2]
+    close=_num(cur,"close")
+    direction="LONG" if close>high else "SHORT" if close<low else "WAIT"
+    if direction=="WAIT" or prior_width>threshold:
+        return {"ready":True,"direction":"WAIT","reason":"no_compression_then_breakout"}
+    vols=[_num(x,"volume") for x in prior[-20:]]
+    avgvol=sum(vols)/len(vols) if vols else 0
+    volratio=_num(cur,"volume")/avgvol if avgvol>0 else 0
+    if volratio<float(cfg.get("min_volume_ratio",1.15)):
+        return {"ready":True,"direction":"WAIT","reason":"breakout_volume_not_confirmed"}
+    confirmed,body,loc=_candle_confirmed(cur,prev,direction,float(cfg.get("min_body_ratio",0.45)),float(cfg.get("close_location",0.70)))
+    if not confirmed:
+        return {"ready":True,"direction":"WAIT","reason":"expansion_candle_not_confirmed"}
+    stop=low-0.15*atr if direction=="LONG" else high+0.15*atr
+    return _finish_setup(direction,close,stop,atr,cfg,
+        {"setup":"volatility_compression_expansion","compression_width":prior_width,"compression_threshold":threshold,"volume_ratio":volratio,"body_ratio":body},
+        "compressed_range_closed_candle_expansion")
