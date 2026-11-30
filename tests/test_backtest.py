@@ -157,6 +157,12 @@ class BacktestCoreTests(unittest.TestCase):
             backtest.funding_cost_for_trade("LONG", 1, 100, 300, rates), 2.0
         )
 
+    def test_all_in_risk_includes_stop_distance_exit_slippage_and_round_trip_fees(self):
+        risk = backtest.all_in_risk_per_unit(
+            entry=100, stop=95, fee_rate=0.001, slippage=0.002
+        )
+        self.assertAlmostEqual(risk, 5 + 0.19 + 0.195)
+
 
 if __name__ == "__main__":
     unittest.main()
