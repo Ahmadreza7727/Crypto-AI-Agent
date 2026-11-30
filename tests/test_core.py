@@ -129,6 +129,25 @@ class CoreTests(unittest.TestCase):
         )
         self.assertTrue(plan["risk_estimate_includes_fees_and_slippage"])
 
+    def test_news_risk_filter_flags_recent_timestamped_high_impact_headlines(self):
+        from datetime import datetime, timezone
+        now = datetime(2026, 11, 30, 12, 0, tzinfo=timezone.utc)
+        results = [{"timeframe": "15m", "signal": "BUY"}]
+        news = [{"title": "FOMC rate decision announced", "published_at": "2026-11-30T10:30:00+00:00"}]
+        main.apply_news_risk_filter(results, news, {"news": {"risk_window_hours": 3}}, now)
+        self.assertTrue(results[0]["news_risk_flag"])
+
+    def test_news_risk_filter_ignores_old_or_undated_headlines(self):
+        from datetime import datetime, timezone
+        now = datetime(2026, 11, 30, 12, 0, tzinfo=timezone.utc)
+        for news in (
+            [{"title": "FOMC rate decision", "published_at": "2026-11-30T07:00:00+00:00"}],
+            [{"title": "FOMC rate decision"}]
+        ):
+            results = [{"timeframe": "15m", "signal": "BUY"}]
+            main.apply_news_risk_filter(results, news, {"news": {"risk_window_hours": 3}}, now)
+            self.assertFalse(results[0]["news_risk_flag"])
+
 
 if __name__ == "__main__":
     unittest.main()
