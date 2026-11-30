@@ -68,5 +68,22 @@
       "https://www.coindesk.com/arc/outboundfeeds/rss/",
       "https://cointelegraph.com/rss"
     ]
+  },
+  "backtest": {
+    "history_days": 30,
+    "symbols": [
+      "BTC",
+      "ETH",
+      "BNB",
+      "SOL",
+      "XRP"
+    ],
+    "markets": [
+      "SPOT",
+      "FUTURES"
+    ],
+    "fee_rate_pct": 0.06,
+    "slippage_pct": 0.02,
+    "max_holding_hours": 24
   }
 }
