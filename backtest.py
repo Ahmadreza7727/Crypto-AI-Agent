@@ -629,6 +629,15 @@ def summarize_trades(trades):
 
 
 
+def portfolio_quantity_for_limits(available_risk, risk_per_unit, available_gross, entry_price, precision=10):
+    """Return executable simulation quantity after applying risk/exposure caps and precision."""
+    raw_quantity = min(
+        float(available_risk) / float(risk_per_unit),
+        float(available_gross) / float(entry_price),
+    )
+    return round(raw_quantity, int(precision))
+
+
 def simulate_portfolio(candidates, cfg):
     """Apply shared capital, concurrent-position, gross-exposure and daily-loss limits."""
     risk_cfg = cfg["risk"]
@@ -681,6 +690,7 @@ def simulate_portfolio(candidates, cfg):
         "open_risk_limit": 0,
         "gross_exposure_limit": 0,
         "invalid_trade_data": 0,
+        "position_too_small": 0,
     }
     max_open_positions_seen = 0
     max_open_risk_usdt = 0.0
@@ -770,9 +780,11 @@ def simulate_portfolio(candidates, cfg):
             reject("gross_exposure_limit")
             continue
 
-        quantity = min(available_risk / risk_per_unit, available_gross / entry_price)
+        quantity = portfolio_quantity_for_limits(
+            available_risk, risk_per_unit, available_gross, entry_price
+        )
         if quantity <= 0:
-            reject("gross_exposure_limit")
+            reject("position_too_small")
             continue
         scale = quantity / original_quantity
 
