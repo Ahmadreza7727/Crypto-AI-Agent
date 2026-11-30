@@ -3,6 +3,7 @@ import json
 import time
 import logging
 import csv
+import re
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
@@ -816,7 +817,10 @@ def apply_news_risk_filter(results, news_items, cfg, now=None):
         except (TypeError, ValueError):
             continue
         title = str(item.get("title", ""))
-        matched = [word for word in keywords if word in title.lower()]
+        title_lower = title.lower()
+        matched = [word for word in keywords if (
+            word in title_lower if " " in word else re.search(r"\\b" + re.escape(word) + r"\\b", title_lower)
+        )]
         if 0 <= age_hours <= window and matched:
             recent_risk.append({"title": title, "published_at": stamp.isoformat(), "matched_keywords": matched})
     for result in results:
