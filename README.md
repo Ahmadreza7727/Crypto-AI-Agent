@@ -48,6 +48,18 @@ Reports are written to `reports/`:
 - `weex_v5_market_*.json`
 - `weex_v5_signals_*.csv`
 
+## Historical backtest
+
+Run the optional research backtest with:
+
+```bash
+python backtest.py --days 30 --symbols BTC ETH BNB SOL XRP --markets SPOT FUTURES
+```
+
+It evaluates closed 15m signals only when aligned with the latest fully closed 1h candle, enters at the next 15m open, caps holding time at 24 hours, estimates per-side fees and slippage, and reports a chronological 70/30 train/out-of-sample split. If stop and target are both touched in one candle, the stop is assumed first.
+
+The backtest is deliberately labelled as a research estimate: funding is not included, fees/slippage are configurable assumptions, and each symbol is tested in isolation rather than as one correlated portfolio. A positive historical result is not proof of future profitability.
+
 ## Tests
 
 ```bash
